@@ -5,7 +5,7 @@ import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 
-import org.eclipse.jetty.util.ajax.JSON;
+import ing.aether.tools.JSON;
 
 public class OpenID
 {

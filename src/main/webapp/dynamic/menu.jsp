@@ -1,4 +1,4 @@
-<%@page import="ing.aether.beans.*,ing.aether.data.FileItem,org.eclipse.jetty.util.ajax.JSON,ing.aether.data.*,java.util.Map,java.util.List" pageEncoding="UTF-8" %><jsp:useBean id="bean" scope="request" class="ing.aether.beans.BrowseBean" /><?xml version="1.0" encoding="UTF-8" ?>
+<%@page import="ing.aether.beans.*,ing.aether.data.FileItem,ing.aether.tools.JSON,ing.aether.web.AjaxText,ing.aether.data.*,java.util.Map,java.util.List" pageEncoding="UTF-8" %><jsp:useBean id="bean" scope="request" class="ing.aether.beans.BrowseBean" /><?xml version="1.0" encoding="UTF-8" ?>
 <ajax><%String account=bean.getAccount();
   FileItem[] files=bean.listFiles();
   
@@ -18,7 +18,7 @@
 <%-- Text models drive the chat; image models only the image tools, and onAgentChange shows that
      second select for image agents. Embedding models belong in neither and are left out --%>
 <replacehtml id="ai-selectors">
-  <select id="model-select" class="model-select">
+  <select id="model-select" class="model-select" onchange="renderThinkingOptions()">
     <% for (String model : ing.aether.tools.ai.LlmProviders.filterKind(bean.getModels(), ing.aether.tools.ai.LlmProviders.KindText)) {
       int sepIdx = model.indexOf("::");
       String label = sepIdx > 0 ? "[" + model.substring(0, sepIdx) + "] " + model.substring(sepIdx + 2) : model;
@@ -51,11 +51,20 @@
       <option value="<%= model %>"><%= label %></option>
     <% } %>
   </select>
+  <%-- Speech models, shown by onAgentChange for agents that declare "audio"; the voices follow the chosen model --%>
+  <select id="audio-model-select" class="model-select hidden" title="Speech model" onchange="loadVoiceOptions()">
+    <% for (String model : ing.aether.tools.ai.LlmProviders.filterKind(bean.getModels(), ing.aether.tools.ai.LlmProviders.KindSpeech)) {
+      int sepIdx = model.indexOf("::");
+      String label = sepIdx > 0 ? "🔊 [" + model.substring(0, sepIdx) + "] " + model.substring(sepIdx + 2) : "🔊 " + model;
+    %>
+      <option value="<%= model %>"><%= label %></option>
+    <% } %>
+  </select>
   <select id="thinking-mode" class="thinking-select">
-     <option value="off">Off</option>
-     <option value="low">Low</option>
-     <option value="medium">Medium</option>
-     <option value="high">High</option>
+     <option value="off">🧠 Thinking: off</option>
+     <option value="low">🧠 Thinking: low</option>
+     <option value="medium">🧠 Thinking: medium</option>
+     <option value="high">🧠 Thinking: high</option>
   </select>
 </replacehtml>
 <replacehtml id="chat-history">
@@ -92,7 +101,7 @@
         <div class="dropdown-item" onclick="showSettings()">Settings</div>
         <div class="dropdown-item" onclick="toggleMonitor()">H/w Monitor</div>
         <% 
-          Object[] auths = ing.aether.Portal.getProperties(ing.aether.Portal.PropAuth);
+          Object[] auths = ing.aether.Aether.getProperties(ing.aether.Aether.PropAuth);
           if (auths == null || auths.length == 0) { 
         %>
         <div class="dropdown-item" onclick="if(typeof showView === 'function')showView('browser');makeRequest('setup','')">System Setup</div>
@@ -122,9 +131,9 @@
     
     if (file.getType() == FileItem.TYPEFILE) {
 %>
-    <li class="file-item" data-url="<%=file.getPath()%>" data-id="<%=file.getId()%>" data-type="<%=file.getType()%>" onclick="treeItemClick(event)" title="<%=file.getName()%>">
+    <li class="file-item" data-url="<%=AjaxText.html(file.getPath())%>" data-id="<%=AjaxText.html(file.getId())%>" data-type="<%=file.getType()%>" onclick="treeItemClick(event)" title="<%=AjaxText.html(file.getName())%>">
       <input type="checkbox" class="ctx-toggle" onclick="event.stopPropagation()">
-      <span class="tree-file-name"><%=icon%><%=file.getName()%></span>
+      <span class="tree-file-name"><%=icon%><%=AjaxText.html(file.getName())%></span>
       <span class="tree-kebab" onclick="event.stopPropagation();showItemMenu(event, this)">⋮</span>
     </li>
 <%
@@ -133,8 +142,8 @@
       boolean isDirectory = (file.getType() == FileItem.TYPEDIRECTORY);
       boolean isPinnable = "true".equals(file.getAttributes().get("isPinnable"));
 %>
-    <li class="<%=typeClass%> collapsed" data-url="<%=file.getPath()%>" data-id="<%=file.getId()%>" data-type="<%=file.getType()%>" data-pinnable="<%=isDirectory && isPinnable%>" onclick="treeItemClick(event)" title="<%=file.getName()%>">
-      <span class="tree-folder-name"><%=icon%><%=file.getName()%></span>
+    <li class="<%=typeClass%> collapsed" data-url="<%=AjaxText.html(file.getPath())%>" data-id="<%=AjaxText.html(file.getId())%>" data-type="<%=file.getType()%>" data-pinnable="<%=isDirectory && isPinnable%>" onclick="treeItemClick(event)" title="<%=AjaxText.html(file.getName())%>">
+      <span class="tree-folder-name"><%=icon%><%=AjaxText.html(file.getName())%></span>
       <%if (file.getType() != FileItem.TYPEVOLUMES) {%><span class="tree-kebab" onclick="event.stopPropagation();showItemMenu(event, this)">⋮</span><%}%>
     </li>
     <ul class="folder-content collapsed"></ul>
@@ -156,7 +165,7 @@ document.body.classList.remove('show-footer');
   List<String> ep = bean.getLastExpansionParents();
   String epJson = "[]";
   if (ep != null) {
-    epJson = new JSON().toJSON(ep);
+    epJson = new JSON().toJSON(ep).replace("</", "<\\/");
   }
   // What each video / 3D model says about itself (title, parameters): the chat pane builds its settings form from it
   Map<String, Object> mediaInfo = new java.util.HashMap<>();
@@ -168,18 +177,32 @@ document.body.classList.remove('show-footer');
     if (info != null) mediaInfo.put(m, info);
   }
   String mediaInfoJson = new JSON().toJSON(mediaInfo).replace("</", "<\\/");
+  // What each chat model says about its thinking: the selector offers only that. A model of a provider that
+  // describes its models but reports no thinking is listed as false; a model that is not listed keeps the fixed choices
+  Map<String, Object> thinkingInfo = new java.util.HashMap<>();
+  for (String m : ing.aether.tools.ai.LlmProviders.filterKind(bean.getModels(), ing.aether.tools.ai.LlmProviders.KindText))
+  {
+    if (ing.aether.tools.ai.LlmProviders.modelInfo(m) == null) continue;
+    Map<String, Object> thinking = ing.aether.tools.ai.LlmProviders.thinkingInfo(m);
+    thinkingInfo.put(m, thinking != null ? thinking : Boolean.FALSE);
+  }
+  String thinkingInfoJson = new JSON().toJSON(thinkingInfo).replace("</", "<\\/");
   Map<String, String> aiCfg = bean.getAiConfig();
   String aiCfgJson = "{}";
   if (aiCfg != null) {
-    aiCfgJson = new JSON().toJSON(aiCfg);
+    aiCfgJson = new JSON().toJSON(aiCfg).replace("</", "<\\/");
   }
+  // A folder or file name can hold a quote: written as JSON strings, never pasted between quotes
+  String wdJson = new JSON().toJSON(wd != null ? wd : "").replace("</", "<\\/");
+  String lfJson = new JSON().toJSON(lf != null ? lf : "").replace("</", "<\\/");
 %>
 (function() {
-  if ("<%=wd != null ? wd : ""%>") window.workingDir = "<%=wd != null ? wd : ""%>";
-  if ("<%=lf != null ? lf : ""%>") window.openedFile = "<%=lf != null ? lf : ""%>";
+  if (<%=wdJson%>) window.workingDir = <%=wdJson%>;
+  if (<%=lfJson%>) window.openedFile = <%=lfJson%>;
   window.expandParents = <%=epJson%>;
   window.aiConfig = <%=aiCfgJson%>;
   window.mediaModelInfo = <%=mediaInfoJson%>;
+  window.thinkingInfo = <%=thinkingInfoJson%>;
   if (typeof updateActionButtons === 'function') updateActionButtons();
   if (typeof restoreAIConfig === 'function') restoreAIConfig();
   if (typeof renderChatHistory === 'function') renderChatHistory();

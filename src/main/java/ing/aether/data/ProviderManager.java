@@ -2,7 +2,7 @@ package ing.aether.data;
 
 import java.util.Map;
 import java.util.List;
-import ing.aether.Portal;
+import ing.aether.Aether;
 import ing.aether.SessionTracker;
 
 /**

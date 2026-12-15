@@ -6,7 +6,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import jakarta.servlet.http.HttpServletRequest;
+import ing.aether.web.WebRequest;
 
 // A container for a single part of a multipart request.
 // This is a simplified version for your specific needs.
@@ -47,7 +47,7 @@ public class FileUploadParser
     public byte[] getFileContent() { return fileContent; }
   }
 
-  public static Map<String,List<MultipartItem>> parse(HttpServletRequest request) throws IOException
+  public static Map<String,List<MultipartItem>> parse(WebRequest request) throws IOException
   {
     Map<String,List<MultipartItem>> items=new HashMap<>();
     String contentType=request.getContentType();

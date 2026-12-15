@@ -4,15 +4,14 @@ import java.io.*;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
-import org.eclipse.jetty.util.ajax.JSON;
+import ing.aether.tools.JSON;
 
 import com.jcraft.jsch.ChannelShell;
 
 import ing.aether.data.FileProvider;
 import ing.aether.data.PathMap;
 import ing.aether.data.SshFileProvider;
-import jakarta.websocket.*;
-import jakarta.websocket.server.ServerEndpoint;
+import ing.aether.web.WebSocket;
 
 /**
  * Dedicated PTY terminal endpoint: bridges xterm.js in the browser to a JSch shell channel
@@ -23,7 +22,6 @@ import jakarta.websocket.server.ServerEndpoint;
  *   in : {type:'start', cols, rows} {type:'data', data} {type:'resize', cols, rows} {type:'close'}
  *   out: {type:'ready'} {type:'data', data} {type:'exit'} {type:'error', message}
  */
-@ServerEndpoint(value = "/socket/terminal", configurator = AetherWebSocket.Configurator.class)
 public class TerminalSocket
 {
   private static final JSON json = new JSON();
@@ -32,23 +30,20 @@ public class TerminalSocket
   {
     ChannelShell channel;
     OutputStream stdin;
-    Session ws;
+    WebSocket ws;
   }
 
   // One live terminal per HTTP session; a new start replaces the old one
   private static final Map<String, Term> terms = new ConcurrentHashMap<>();
 
-  @OnOpen
-  public void onOpen(Session session)
+  public void onOpen(WebSocket session)
   {
-    // Log line doubles as the JSR-356 precedence check: the exact path must win over /socket/{target}
     System.out.println("TerminalSocket opened: ws=" + session.getId());
   }
 
-  @OnMessage
-  public void onMessage(String message, Session session)
+  public void onMessage(String message, WebSocket session)
   {
-    jakarta.servlet.http.HttpSession httpSession = (jakarta.servlet.http.HttpSession) session.getUserProperties().get("javax.servlet.http.HttpSession");
+    ing.aether.web.WebSession httpSession = (ing.aether.web.WebSession) session.getUserProperties().get(AetherWebSocket.HTTP_SESSION);
     if (httpSession == null) { send(session, Map.of("type", "error", "message", "Not logged in.")); return; }
 
     try
@@ -67,7 +62,7 @@ public class TerminalSocket
     }
   }
 
-  private void start(Session ws, jakarta.servlet.http.HttpSession httpSession, int cols, int rows) throws Exception
+  private void start(WebSocket ws, ing.aether.web.WebSession httpSession, int cols, int rows) throws Exception
   {
     String workingDir = (String) httpSession.getAttribute("workingDirectory");
     if (workingDir == null || workingDir.isEmpty()) { send(ws, Map.of("type", "error", "message", "No working directory set. Open an SSH project first.")); return; }
@@ -139,19 +134,17 @@ public class TerminalSocket
     }
   }
 
-  @OnClose
-  public void onClose(Session session)
+  public void onClose(WebSocket session)
   {
     dropBySocket(session);
   }
 
-  @OnError
-  public void onError(Session session, Throwable throwable)
+  public void onError(WebSocket session, Throwable throwable)
   {
     if (session != null) dropBySocket(session);
   }
 
-  private static void dropBySocket(Session ws)
+  private static void dropBySocket(WebSocket ws)
   {
     for (Map.Entry<String, Term> e : terms.entrySet())
     {
@@ -163,13 +156,13 @@ public class TerminalSocket
     }
   }
 
-  private static void send(Session ws, Map<String, Object> data)
+  private static void send(WebSocket ws, Map<String, Object> data)
   {
     if (ws == null || !ws.isOpen()) return;
     String msg = json.toJSON(data);
     try
     {
-      synchronized (ws) { ws.getBasicRemote().sendText(msg); }
+      synchronized (ws) { ws.sendText(msg); }
     }
     catch (IOException ignore) {}
   }

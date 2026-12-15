@@ -6,7 +6,7 @@ import java.util.regex.Pattern;
 import ing.aether.data.Agent;
 import ing.aether.tools.ai.AITools;
 import ing.aether.tools.ai.AgentWorker;
-import jakarta.servlet.http.HttpSession;
+import ing.aether.web.WebSession;
 
 // Declarative tool permissions evaluated before the approval prompt. An agent's "policy" array holds
 // rules {tool, path, action: allow|deny|ask}; the most specific matching rule wins (a longer literal path
@@ -19,14 +19,19 @@ public class RunPolicy
   public static final String DENY = "deny";
   public static final String ASK = "ask";
 
-  private static final Set<String> MUTATING = Set.of("writeFile", "patchFile", "createFile", "deleteFile", "mkdir", "runCommand", "renameFile", "moveFile", "copyFile");
+  // cloneVoice writes no project file, but copying someone's voice must always be the user's own decision
+  private static final Set<String> MUTATING = Set.of("writeFile", "patchFile", "createFile", "deleteFile", "mkdir", "runCommand", "renameFile", "moveFile", "copyFile", "cloneVoice");
+
+  // Changes nothing, but the address it asks for leaves the server and can carry what the model knows: asked each
+  // time, unless the user allows the tool for the run
+  private static final Set<String> OUTBOUND = Set.of("webFetch");
 
   public static boolean isMutating(String tool)
   {
     return MUTATING.contains(tool);
   }
 
-  public static String decide(HttpSession session, String tool, String pathArg)
+  public static String decide(WebSession session, String tool, String pathArg)
   {
     AgentRun run = RunManager.get(session.getId());
     boolean outside = pathArg != null && isOutsideWd(session, pathArg);
@@ -37,17 +42,19 @@ public class RunPolicy
     if (outside && MUTATING.contains(tool)) return ASK;
     if (run != null && run.alwaysAllow.contains(tool)) return ALLOW;
     if (ruled != null) return ruled;
-    return MUTATING.contains(tool) ? ASK : ALLOW;
+    // A tool of an MCP server is somebody else's program: asked each time, unless the user trusts the server
+    if (ing.aether.tools.ai.McpClient.isMcpTool(tool)) return ing.aether.tools.ai.McpClient.isTrusted(session, tool) ? ALLOW : ASK;
+    return MUTATING.contains(tool) || OUTBOUND.contains(tool) ? ASK : ALLOW;
   }
 
-  private static String relative(HttpSession session, String pathArg)
+  private static String relative(WebSession session, String pathArg)
   {
     if (pathArg == null) return null;
     try { return AITools.resolveRelativePath(session, AITools.resolveFullPath(session, pathArg)); }
     catch (Exception e) { return pathArg; }
   }
 
-  private static boolean isOutsideWd(HttpSession session, String pathArg)
+  private static boolean isOutsideWd(WebSession session, String pathArg)
   {
     String wd = (String) session.getAttribute("workingDirectory");
     if (wd == null) return false;

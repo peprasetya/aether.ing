@@ -6,36 +6,25 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-import org.eclipse.jetty.util.ajax.JSON;
+import ing.aether.tools.JSON;
 
-import jakarta.websocket.*;
-import jakarta.websocket.server.HandshakeRequest;
-import jakarta.websocket.server.PathParam;
-import jakarta.websocket.server.ServerEndpoint;
-import jakarta.websocket.server.ServerEndpointConfig;
+import ing.aether.web.WebSocket;
 
-@ServerEndpoint(value = "/socket/{target}", configurator = AetherWebSocket.Configurator.class)
+// The application's socket (/socket/aetherui): chat, runs, approvals, explorer refresh. It knows a socket only as
+// ing.aether.web.WebSocket; SocketRouter brings it the events, from the container adapter or from Aether's own server
 public class AetherWebSocket
 {
-  public static class Configurator extends ServerEndpointConfig.Configurator
-  {
-    @Override
-    public void modifyHandshake(ServerEndpointConfig config, HandshakeRequest request, HandshakeResponse response)
-    {
-      jakarta.servlet.http.HttpSession httpSession = (jakarta.servlet.http.HttpSession) request.getHttpSession();
-      if (httpSession != null)
-      {
-        config.getUserProperties().put("javax.servlet.http.HttpSession", httpSession);
-      }
-    }
-  }
+  // Where a socket keeps the browser session it belongs to
+  public static final String HTTP_SESSION = "aether.session";
 
-  private static final Map<String, List<Session>> targetSessions = new ConcurrentHashMap<>();
+  private static final Map<String, List<WebSocket>> targetSessions = new ConcurrentHashMap<>();
   private static final Map<String, List<String>> sessionBuffers = new ConcurrentHashMap<>();
   private static final Map<String, Object[]> lastNotify = new ConcurrentHashMap<>();
   private static final JSON json = new JSON();
   private static final String CLIENT_ID = "aetherClientId";
   private static final String VISIBLE = "aetherVisible";
+  // Close code telling the client this socket has no HTTP session (see onOpen and wakeWsSession in scriptlib.js)
+  private static final int NO_SESSION_CLOSE = 4401;
 
   // Toast in the client's notification-container; deduplicated so a repeating background failure doesn't spam
   public static void notify(String httpSessionId, String text)
@@ -49,12 +38,19 @@ public class AetherWebSocket
     sendToSession(httpSessionId, msg, false);
   }
 
-  @OnOpen
-  public void onOpen(Session session, @PathParam("target") String target)
+  public void onOpen(WebSocket session, String target)
   {
-    session.setMaxIdleTimeout(0);
     targetSessions.computeIfAbsent(target, k -> new CopyOnWriteArrayList<>()).add(session);
     System.out.println("WebSocket opened: " + target + " for session " + session.getId());
+
+    // Right after a hot redeploy the handshake finds no session until an HTTP request has brought it back. Such a
+    // socket looks connected while onMessage drops all it sends, Stop included: it must not stay open
+    if ("aetherui".equals(target) && getHttpSessionId(session) == null)
+    {
+      try { session.close(NO_SESSION_CLOSE, "no http session"); }
+      catch (IOException e) { System.out.println("WARN: socket without a session not closed: " + e.getMessage()); }
+      return;
+    }
 
     // If this is a reconnecting chat session, send buffered messages
     if ("aetherui".equals(target))
@@ -76,24 +72,23 @@ public class AetherWebSocket
     }
   }
 
-  @OnMessage
-  public void onMessage(String message, Session session, @PathParam("target") String target)
+  public void onMessage(String message, WebSocket session, String target)
   {
-    jakarta.servlet.http.HttpSession httpSession = (jakarta.servlet.http.HttpSession) session.getUserProperties().get("javax.servlet.http.HttpSession");
+    ing.aether.web.WebSession httpSession = (ing.aether.web.WebSession) session.getUserProperties().get(AetherWebSocket.HTTP_SESSION);
     if (httpSession != null) ing.aether.SessionTracker.sessionCheck(httpSession);
 
     if ("aetherui".equals(target))
     {
       try
       {
-        Map<String, Object> data = (Map<String, Object>) json.parse(new org.eclipse.jetty.util.ajax.JSON.ReaderSource(new java.io.StringReader(message)));
+        Map<String, Object> data = (Map<String, Object>) json.parse(new ing.aether.tools.JSON.ReaderSource(new java.io.StringReader(message)));
         String type = (String) data.get("type");
         if (httpSession == null)
         {
-          System.err.println("AetherWebSocket: CRITICAL - HttpSession not found in WebSocket session properties!");
+          System.err.println("AetherWebSocket: CRITICAL - WebSession not found in WebSocket session properties!");
           return;
         }
-        String issSubId = (String) httpSession.getAttribute(ing.aether.Portal.SessionAccountID);
+        String issSubId = (String) httpSession.getAttribute(ing.aether.Aether.SessionAccountID);
         String runId = data.get("runId") instanceof String ? (String) data.get("runId") : null;
         if ("hello".equals(type))
         {
@@ -137,8 +132,13 @@ public class AetherWebSocket
         } else if ("stop".equals(type) || "cancel".equals(type))
         {
           ing.aether.tools.ai.run.AgentRun run = runId != null ? ing.aether.tools.ai.run.RunManager.getOwned(runId, issSubId) : ing.aether.tools.ai.run.RunManager.activeRunForSession(httpSession);
-          if (run != null) ing.aether.tools.ai.run.RunManager.cancel(run);
-          else ing.aether.tools.ai.AgentWorker.interruptProcessing(httpSession.getId());
+          if (run != null && !run.isTerminal()) ing.aether.tools.ai.run.RunManager.cancel(run);
+          else
+          {
+            ing.aether.tools.ai.AgentWorker.interruptProcessing(httpSession.getId());
+            // Nothing by that name is running, so this tab's picture is stale: it gets the real one, or Stop is a dead end
+            ing.aether.tools.ai.run.RunManager.attach(session, null);
+          }
         } else if ("pause".equals(type))
         {
           ing.aether.tools.ai.run.RunManager.pause(ing.aether.tools.ai.run.RunManager.getOwned(runId, issSubId));
@@ -186,6 +186,15 @@ public class AetherWebSocket
         {
           ing.aether.tools.ai.AgentWorker.clearAllSessions(httpSession);
           ing.aether.tools.ai.run.RunManager.viewChanged(httpSession);
+        } else if ("tree_watch".equals(type))
+        {
+          // The folders this explorer shows expanded; changes to them come back as tree_change
+          ing.aether.data.TreeWatcher.watch(session, httpSession, data.get("folders"));
+        } else if ("tree_refresh".equals(type))
+        {
+          // Something changed files (an AI tool, an image or video job): compare the watched folders now
+          final ing.aether.web.WebSession hs = httpSession;
+          new Thread(() -> ing.aether.data.TreeWatcher.refresh(hs, (java.util.Collection<String>) null), "aether-tree-refresh").start();
         }
       } catch (Exception e)
       {
@@ -195,19 +204,18 @@ public class AetherWebSocket
     }
   }
 
-  @OnClose
-  public void onClose(Session session, @PathParam("target") String target)
+  public void onClose(WebSocket session, String target)
   {
-    List<Session> sessions = targetSessions.get(target);
+    List<WebSocket> sessions = targetSessions.get(target);
     if (sessions != null) sessions.remove(session);
+    ing.aether.data.TreeWatcher.unwatch(session);
     System.out.println("WebSocket closed: " + target);
   }
 
-  @OnError
-  public void onError(Session session, Throwable throwable)
+  public void onError(WebSocket session, Throwable throwable)
   {
     // Fix: Early exit to cleanly ignore benign infrastructure drops
-    if (throwable instanceof SocketTimeoutException || throwable instanceof java.nio.channels.ClosedChannelException)
+    if (throwable instanceof SocketTimeoutException || throwable instanceof java.nio.channels.ClosedChannelException || throwable instanceof java.io.EOFException)
     {
       return;
     }
@@ -227,10 +235,10 @@ public class AetherWebSocket
   public static void broadcast(String target, Object data)
   {
     String msg = json.toJSON(data);
-    List<Session> sessions = targetSessions.get(target);
+    List<WebSocket> sessions = targetSessions.get(target);
     if (sessions != null)
     {
-      for (Session s : sessions)
+      for (WebSocket s : sessions)
       {
         if (s.isOpen())
         {
@@ -267,9 +275,9 @@ public class AetherWebSocket
 
     // Find active WebSocket sessions for this HTTP session
     boolean delivered = false;
-    for (List<Session> sessions : targetSessions.values())
+    for (List<WebSocket> sessions : targetSessions.values())
     {
-      for (Session s : sessions)
+      for (WebSocket s : sessions)
       {
         // Prune dead connections that never fired onClose (idle timeout is disabled)
         if (!s.isOpen()) { sessions.remove(s); continue; }
@@ -294,31 +302,31 @@ public class AetherWebSocket
     if (buffer != null) buffer.removeIf(m -> m.contains("\"type\":\"" + type + "\""));
   }
 
-  private static String getHttpSessionId(Session s)
+  private static String getHttpSessionId(WebSocket s)
   {
-    Object session = s.getUserProperties().get("javax.servlet.http.HttpSession");
-    if (session instanceof jakarta.servlet.http.HttpSession)
+    Object session = s.getUserProperties().get(AetherWebSocket.HTTP_SESSION);
+    if (session instanceof ing.aether.web.WebSession)
     {
-      return ((jakarta.servlet.http.HttpSession)session).getId();
+      return ((ing.aether.web.WebSession)session).getId();
     }
     return null;
   }
 
   // Blocking sends on one socket must never overlap: run threads, the monitor and socket threads all send
-  public static boolean sendRaw(Session s, String text)
+  public static boolean sendRaw(WebSocket s, String text)
   {
     if (s == null || !s.isOpen()) return false;
     synchronized (s)
     {
       try
       {
-        s.getBasicRemote().sendText(text);
+        s.sendText(text);
         return true;
       } catch (IOException | IllegalStateException e) { return false; }
     }
   }
 
-  private static void sendError(Session s, String code, String message)
+  private static void sendError(WebSocket s, String code, String message)
   {
     Map<String, Object> m = new HashMap<>();
     m.put("type", "error");
@@ -327,46 +335,46 @@ public class AetherWebSocket
     sendRaw(s, json.toJSON(m));
   }
 
-  public static jakarta.servlet.http.HttpSession httpSessionOf(Session s)
+  public static ing.aether.web.WebSession httpSessionOf(WebSocket s)
   {
-    Object session = s.getUserProperties().get("javax.servlet.http.HttpSession");
-    return session instanceof jakarta.servlet.http.HttpSession ? (jakarta.servlet.http.HttpSession) session : null;
+    Object session = s.getUserProperties().get(AetherWebSocket.HTTP_SESSION);
+    return session instanceof ing.aether.web.WebSession ? (ing.aether.web.WebSession) session : null;
   }
 
   // Open AI sockets of one account across all its browsers and devices
-  public static List<Session> socketsOfUser(String issSubId)
+  public static List<WebSocket> socketsOfUser(String issSubId)
   {
-    List<Session> result = new ArrayList<>();
-    List<Session> sessions = targetSessions.get("aetherui");
+    List<WebSocket> result = new ArrayList<>();
+    List<WebSocket> sessions = targetSessions.get("aetherui");
     if (sessions == null || issSubId == null) return result;
-    for (Session s : sessions)
+    for (WebSocket s : sessions)
     {
       if (!s.isOpen()) continue;
-      jakarta.servlet.http.HttpSession hs = httpSessionOf(s);
+      ing.aether.web.WebSession hs = httpSessionOf(s);
       try
       {
-        if (hs != null && issSubId.equals(hs.getAttribute(ing.aether.Portal.SessionAccountID))) result.add(s);
+        if (hs != null && issSubId.equals(hs.getAttribute(ing.aether.Aether.SessionAccountID))) result.add(s);
       } catch (IllegalStateException e) {}
     }
     return result;
   }
 
-  public static List<Session> socketsOfHttpSession(String httpSessionId)
+  public static List<WebSocket> socketsOfHttpSession(String httpSessionId)
   {
-    List<Session> result = new ArrayList<>();
-    List<Session> sessions = targetSessions.get("aetherui");
+    List<WebSocket> result = new ArrayList<>();
+    List<WebSocket> sessions = targetSessions.get("aetherui");
     if (sessions == null) return result;
-    for (Session s : sessions) if (s.isOpen() && httpSessionId.equals(getHttpSessionId(s))) result.add(s);
+    for (WebSocket s : sessions) if (s.isOpen() && httpSessionId.equals(getHttpSessionId(s))) result.add(s);
     return result;
   }
 
-  public static boolean isVisible(Session s)
+  public static boolean isVisible(WebSocket s)
   {
     return !Boolean.FALSE.equals(s.getUserProperties().get(VISIBLE));
   }
 
   // Answers name the run they belong to; older clients only know their own chat's active run
-  private static String resolveRunTarget(jakarta.servlet.http.HttpSession httpSession, String runId, String issSubId)
+  private static String resolveRunTarget(ing.aether.web.WebSession httpSession, String runId, String issSubId)
   {
     if (runId != null && ing.aether.tools.ai.run.RunManager.getOwned(runId, issSubId) != null) return runId;
     ing.aether.tools.ai.run.AgentRun run = ing.aether.tools.ai.run.RunManager.activeRunForSession(httpSession);

@@ -7,7 +7,7 @@ import ing.aether.data.FileProvider;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 
-@CommandRegister(value="save", accessType=1, createSession=true, preventCache=true)
+@CommandRegister(value="save", accessType=1, createSession=true, preventCache=true, postOnly=true)
 public class SaveBean extends BeanObject
 {
   private String content;
@@ -68,7 +68,7 @@ public class SaveBean extends BeanObject
     if (ing.aether.tools.ai.MediaWorker.isMediaPath(subPath))
     {
       success = false;
-      message = "Not saved: videos and 3D models are not text files";
+      message = "Not saved: videos, audio and 3D models are not text files";
       return;
     }
     if (ing.aether.tools.ai.ImageWorker.isImagePath(subPath))

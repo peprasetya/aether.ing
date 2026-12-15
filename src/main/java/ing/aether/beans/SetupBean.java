@@ -4,7 +4,7 @@ import java.util.*;
 
 import ing.aether.Command;
 import ing.aether.CommandRegister;
-import ing.aether.Portal;
+import ing.aether.Aether;
 
 @CommandRegister(value=SetupBean.COMMAND,accessType=0,createSession=true,preventCache=true)
 public class SetupBean extends BeanObject
@@ -80,8 +80,8 @@ public class SetupBean extends BeanObject
   @SuppressWarnings("unchecked")
   private void initialize()
   {
-    Object[] admins=Portal.getProperties(Portal.PropAdmin);
-    Object[] auths=Portal.getProperties(Portal.PropAuth);
+    Object[] admins=Aether.getProperties(Aether.PropAdmin);
+    Object[] auths=Aether.getProperties(Aether.PropAuth);
 
     if ((admins!=null && admins.length>0) && (auths!=null && auths.length>0))
     {
@@ -93,7 +93,8 @@ public class SetupBean extends BeanObject
       }
     }
 
-    if ("test".equals(action) && clientid!=null && secret!=null)
+    // The setup page itself opens by its address; saving happens only for the form's POST
+    if ("test".equals(action) && clientid!=null && secret!=null && "POST".equalsIgnoreCase(request.getMethod()))
     {
       Map<String, Object> authConfig=new HashMap<>();
       authConfig.put(PropAuthProvider,"G");
@@ -102,7 +103,7 @@ public class SetupBean extends BeanObject
       authConfig.put(PropAuthScope,DRIVE_SCOPE);
 
       Object[] authArray=new Object[]{authConfig};
-      Portal.setProperties(Portal.PropAuth,authArray);
+      Aether.setProperties(Aether.PropAuth,authArray);
       AuthOpenIDBean.resetConfig();
       success=true;
 

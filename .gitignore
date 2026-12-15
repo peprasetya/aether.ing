@@ -6,3 +6,6 @@ GEMINI.md
 CLAUDE.md
 browserlog
 .DS_Store
+build/
+dist/
+buildlib/

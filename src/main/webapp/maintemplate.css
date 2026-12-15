@@ -495,7 +495,7 @@ header {
 }
 
 /* --- Editor --- */
-#panel, #editor-container, #image-container, #video-container, #model-container {
+#panel, #editor-container, #image-container, #video-container, #model-container, #audio-container, #markdown-container {
   flex: 1;
   position: relative;
   font-size: 14px;
@@ -768,6 +768,11 @@ header {
 }
 
 .p-btn:hover {
+  background: var(--accent);
+  color: white;
+}
+
+.image-mode-btn.active {
   background: var(--accent);
   color: white;
 }
@@ -2281,6 +2286,280 @@ dialog::backdrop {
   max-height: 100%;
 }
 
+/* Audio: the name, the waveform (tap to jump) and the browser's own controls, in the theme's colours */
+.audio-stage {
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  background: var(--bg-secondary);
+}
+
+.audio-title {
+  max-width: 100%;
+  font-size: 0.9rem;
+  color: var(--text-primary);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.audio-wave {
+  width: 100%;
+  max-width: 900px;
+  height: 120px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+#audio-player {
+  width: 100%;
+  max-width: 900px;
+}
+
+.chat-audio {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+}
+
+.audio-script {
+  margin: 6px 0;
+  max-height: 120px;
+  overflow-y: auto;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+}
+
+/* --- Markdown viewer --- */
+#markdown-container {
+  display: block;
+  overflow-x: hidden;
+  overflow-y: auto;
+  background: var(--bg-primary);
+}
+
+.md-tool-btn {
+  flex-shrink: 0;
+  margin-left: 6px;
+  padding: 2px 10px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+/* Text and media share one column: 720px of content on a desktop, the whole width on a phone */
+.md-view {
+  max-width: 768px;
+  margin: 0 auto;
+  padding: 16px 24px 48px;
+  font-size: 16px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  overflow-wrap: break-word;
+}
+
+.md-view > :first-child { margin-top: 0; }
+
+.md-view h1, .md-view h2, .md-view h3, .md-view h4, .md-view h5, .md-view h6 {
+  margin: 1.4em 0 0.5em;
+  line-height: 1.25;
+  font-weight: 600;
+}
+
+.md-view h1 { font-size: 1.8em; }
+.md-view h2 { font-size: 1.45em; }
+.md-view h3 { font-size: 1.2em; }
+.md-view h4 { font-size: 1.05em; }
+.md-view h5, .md-view h6 { font-size: 1em; color: var(--text-secondary); }
+
+.md-view p, .md-view ul, .md-view ol, .md-view dl, .md-view blockquote, .md-view pre, .md-view table, .md-view details {
+  margin: 0 0 1em;
+}
+
+.md-view ul, .md-view ol { padding-left: 1.6em; }
+.md-view li { margin: 0.2em 0; }
+.md-view dd { margin-left: 1.6em; }
+.md-view a { color: var(--accent); }
+.md-view hr { border: none; border-top: 1px solid var(--border); margin: 1.5em 0; }
+.md-view input[type="checkbox"] { margin-right: 0.4em; }
+.md-view li:has(> input[type="checkbox"]:first-child) { list-style: none; margin-left: -1.3em; }
+
+.md-view blockquote {
+  padding-left: 1em;
+  border-left: 3px solid var(--border);
+  color: var(--text-secondary);
+}
+
+.md-view code {
+  font-family: monospace;
+  font-size: 0.9em;
+  padding: 0.1em 0.3em;
+  border-radius: 3px;
+  background: var(--bg-tertiary);
+}
+
+.md-view pre {
+  padding: 10px 12px;
+  border-radius: 6px;
+  overflow-x: auto;
+  background: var(--bg-tertiary);
+}
+
+.md-view pre code { padding: 0; background: none; }
+
+.md-view table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+
+.md-view th, .md-view td {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+}
+
+.md-view th { background: var(--bg-tertiary); }
+
+/* Inside a sentence or with a size written in the document: its own size, but never wider than the column */
+.md-view img, .md-view video {
+  max-width: 100%;
+  height: auto;
+}
+
+/* On its own line (md-media, set by the viewer). Desktop: the column's 720px at most, and never taller than most of
+   the screen, so a portrait photo still fits; small pictures are not blown up */
+.md-view .md-media {
+  display: block;
+  margin: 1em auto;
+}
+
+.md-view img.md-media { max-height: 80vh; border-radius: 4px; }
+
+.md-view video.md-media {
+  width: 100%;
+  max-height: 80vh;
+  border-radius: 4px;
+  background: #000;
+}
+
+.md-view audio.md-media { width: 100%; }
+
+@media (max-width: 768px) {
+  .md-view { padding: 12px 14px 40px; }
+
+  /* Phone: as wide as the phone, from edge to edge unless nested in a list or a quote */
+  .md-view img.md-media, .md-view video.md-media {
+    width: 100%;
+    max-height: none;
+    border-radius: 0;
+  }
+
+  .md-view > img.md-media, .md-view > video.md-media, .md-view > p > img.md-media, .md-view > p > video.md-media, .md-view > p > a > img.md-media {
+    width: calc(100% + 28px);
+    max-width: none;
+    margin-left: -14px;
+    margin-right: -14px;
+  }
+}
+
+.md-missing {
+  margin: 1em 0;
+  padding: 8px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+/* --- Add media dialog --- */
+.doc-media-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.doc-media-item {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.doc-media-item:hover { border-color: var(--accent); }
+
+.doc-media-item img {
+  display: block;
+  width: 100%;
+  height: 80px;
+  object-fit: cover;
+}
+
+.doc-media-icon {
+  display: block;
+  height: 80px;
+  line-height: 80px;
+  font-size: 28px;
+  text-align: center;
+}
+
+.doc-media-name {
+  padding: 2px 4px;
+  font-size: 0.7rem;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* --- Voices dialog --- */
+.voice-list {
+  list-style: none;
+  margin-bottom: 15px;
+}
+
+.voice-row {
+  padding: 8px 12px;
+  background: var(--bg-tertiary);
+  border-radius: 4px;
+  margin-bottom: 6px;
+}
+
+.voice-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.voice-head .remove-btn {
+  margin-left: auto;
+}
+
+.voice-meta {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.voice-transcript {
+  margin-top: 4px;
+  font-size: 0.8rem;
+  font-style: italic;
+  color: var(--text-secondary);
+}
+
+.voice-row audio {
+  display: block;
+  width: 100%;
+  height: 36px;
+  margin-top: 6px;
+}
+
 .model-view-mode {
   background: var(--bg-secondary);
   color: var(--text-primary);
@@ -2707,4 +2986,186 @@ dialog::backdrop {
     min-height: 40px;
     padding: 0 14px;
   }
+}
+
+/* --- AI options panel: models and settings fold into one summary line --- */
+.ai-options {
+  margin-bottom: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+}
+
+.ai-options-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ai-options-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ai-options-caret {
+  transition: transform 0.15s ease;
+}
+
+.ai-options:not(.collapsed) .ai-options-caret {
+  transform: rotate(180deg);
+}
+
+.ai-options.collapsed .ai-options-body {
+  display: none;
+}
+
+.ai-options-body {
+  max-height: 40vh;
+  max-height: 40dvh;
+  overflow-y: auto;
+  padding: 4px 8px 8px;
+  border-top: 1px solid var(--border);
+}
+
+/* One model per row on a phone, side by side where the pane is wide enough */
+.ai-options-body .chat-selectors {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.ai-options-body .chat-selectors .model-select,
+.ai-options-body .chat-selectors .thinking-select {
+  width: 100%;
+}
+
+.ai-options-body .image-ai-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 6px 12px;
+  margin-bottom: 6px;
+}
+
+.ai-options-body .image-ai-controls label {
+  justify-content: space-between;
+  white-space: normal;
+}
+
+.ai-options-body .image-ai-controls label:has(input[type="checkbox"]) {
+  justify-content: flex-start;
+}
+
+.ai-options-body .image-ai-controls select,
+.ai-options-body .image-ai-controls .media-text-field {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ai-options-body .image-ai-controls > select {
+  width: 100%;
+}
+
+/* A voice description is a sentence: it takes the whole row */
+.ai-options-body #audio-ai-controls #audio-instructions {
+  grid-column: 1 / -1;
+  width: 100%;
+}
+
+.ai-options-body .task-options {
+  margin-bottom: 0;
+}
+
+/* --- Explorer: a file operation at work --- */
+.tree-busy {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-tertiary);
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.tree-busy-spinner {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: tree-spin 0.8s linear infinite;
+}
+
+.tree-busy-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* A sliver running along the bottom edge */
+.tree-busy::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 30%;
+  height: 2px;
+  background: var(--accent);
+  animation: tree-busy-slide 1.2s ease-in-out infinite;
+}
+
+@keyframes tree-busy-slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(340%); }
+}
+
+.tree-row-busy {
+  pointer-events: none;
+  animation: tree-row-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes tree-row-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 0.8; }
+}
+
+/* --- Explorer: bar for the ticked files --- */
+.tick-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-tertiary);
+  font-size: 0.8rem;
+}
+
+.tick-count {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-secondary);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tick-bar .p-btn {
+  padding: 3px 10px;
 }

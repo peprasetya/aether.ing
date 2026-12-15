@@ -1,8 +1,9 @@
 <%@page pageEncoding="UTF-8" %><jsp:useBean id="bean" scope="request" class="ing.aether.beans.NewBean" /><?xml version="1.0" encoding="UTF-8" ?>
 <ajax>
+<%-- The new row arrives over the WebSocket (tree_change); treeOpDone only reloads the folder when it is down --%>
 <% if (bean.isSuccess()) { %>
   <script>
-    makeRequest('menu', '', false);
+    treeOpDone(<%=bean.getFoldersJson()%>, true);
   </script>
 <% } %>
 </ajax>

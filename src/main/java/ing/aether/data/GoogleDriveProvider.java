@@ -5,7 +5,7 @@ import java.io.OutputStream;
 import java.io.StringReader;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import org.eclipse.jetty.util.ajax.JSON;
+import ing.aether.tools.JSON;
 import ing.aether.tools.google.Drive;
 
 /**
@@ -25,6 +25,10 @@ public class GoogleDriveProvider implements FileProvider
   private final JSON json = new JSON();
   private final Map<String, String> idCache = new ConcurrentHashMap<>();
   private final Map<String, String> pathCache = new ConcurrentHashMap<>();
+  // file id -> the folder it was last listed in, as the explorer asked for it. Unlike pathCache it survives the
+  // cache resets of Aether's own writes, so the change feed still knows where a deleted or moved file was shown
+  private static final int MAX_LISTED = 50000;
+  private final Map<String, String> listedIn = new ConcurrentHashMap<>();
   private final Map<String, Map<String, Object>> metadataCache = new ConcurrentHashMap<>();
   private volatile String myDriveRootId;
   private final Map<String, String> sharedDriveIds = new ConcurrentHashMap<>();
@@ -179,6 +183,7 @@ public class GoogleDriveProvider implements FileProvider
     Map<String, Object> res = parseJson(listJson);
     Object[] files = (Object[]) res.get("files");
     List<FileItem> items = new ArrayList<>();
+    if (listedIn.size() > MAX_LISTED) listedIn.clear();
     if (files != null) for (Object f : files)
     {
       Map<String, Object> fileMap = (Map<String, Object>) f;
@@ -187,6 +192,7 @@ public class GoogleDriveProvider implements FileProvider
       String fullPath = path + "/" + name;
       idCache.put(fullPath, id);
       pathCache.put(id, fullPath);
+      listedIn.put(id, path);
       metadataCache.put(id, fileMap);
       items.add(toFileItem(fileMap, fullPath));
     }
@@ -249,17 +255,11 @@ public class GoogleDriveProvider implements FileProvider
     pathCache.clear();
   }
 
-  // New images get their real type: labelled text/plain, Drive shows a PNG as a broken text file
+  // New images, videos and sounds get their real type: labelled text/plain, Drive shows a PNG as a broken text file
   private static String mimeForNewFile(String name)
   {
-    String lower = name.toLowerCase();
-    if (lower.endsWith(".png")) return "image/png";
-    if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
-    if (lower.endsWith(".gif")) return "image/gif";
-    if (lower.endsWith(".webp")) return "image/webp";
-    if (lower.endsWith(".bmp")) return "image/bmp";
-    if (lower.endsWith(".svg")) return "image/svg+xml";
-    return "text/plain";
+    String mime = ing.aether.tools.ai.MediaWorker.isMediaPath(name) ? ing.aether.tools.ai.MediaWorker.mimeFor(name) : ing.aether.tools.ai.ImageWorker.mimeFor(name);
+    return mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/") ? mime : "text/plain";
   }
 
   @Override
@@ -564,6 +564,67 @@ public class GoogleDriveProvider implements FileProvider
     return fullPath;
   }
 
+  // Drive's change feed for the explorer: which watched folders gained, lost or renamed a child since the last
+  // call. A change names the file's current parents; the path the file was last listed under covers deletions and
+  // moves out of a folder. The first call only records the feed position
+  @Override
+  @SuppressWarnings("unchecked")
+  public Set<String> changedFolders(Set<String> folders, Map<String, Object> state) throws Exception
+  {
+    Set<String> changed = new HashSet<>();
+    String pageToken = (String) state.get("pageToken");
+    if (pageToken == null)
+    {
+      Map<String, Object> start = parseJson(drive.changesStartToken());
+      if (start.get("startPageToken") != null) state.put("pageToken", start.get("startPageToken"));
+      return changed;
+    }
+    Set<String> parentIds = new HashSet<>();
+    Set<String> parentPaths = new HashSet<>();
+    while (pageToken != null)
+    {
+      Map<String, Object> res = parseJson(drive.changes(pageToken));
+      Object[] list = (Object[]) res.get("changes");
+      if (list != null) for (Object o : list)
+      {
+        Map<String, Object> c = (Map<String, Object>) o;
+        String known = c.get("fileId") == null ? null : pathCache.get(String.valueOf(c.get("fileId")));
+        if (known != null && known.lastIndexOf('/') > 0) parentPaths.add(known.substring(0, known.lastIndexOf('/')));
+        String listed = c.get("fileId") == null ? null : listedIn.get(String.valueOf(c.get("fileId")));
+        if (listed != null) parentPaths.add(listed);
+        Map<String, Object> file = (Map<String, Object>) c.get("file");
+        Object[] parents = file == null ? null : (Object[]) file.get("parents");
+        if (parents != null) for (Object p : parents) parentIds.add(String.valueOf(p));
+      }
+      if (res.get("newStartPageToken") != null)
+      {
+        state.put("pageToken", res.get("newStartPageToken"));
+        pageToken = null;
+      }
+      else pageToken = (String) res.get("nextPageToken");
+    }
+    if (parentIds.isEmpty() && parentPaths.isEmpty()) return changed;
+    for (String folder : folders)
+    {
+      if (parentPaths.contains(folder))
+      {
+        changed.add(folder);
+        continue;
+      }
+      String id = null;
+      if (ROOT_MYDRIVE.equals(folder)) id = getMyDriveRootId();
+      // The explorer opens folders by their Drive id, so a bare segment is usually the id itself
+      else if (!folder.isEmpty() && !isVirtualRoot(folder) && folder.indexOf('/') < 0 && !idCache.containsKey(folder)) id = folder;
+      else if (!folder.isEmpty() && !isVirtualRoot(folder))
+      {
+        id = idCache.get(folder);
+        if (id == null) try { id = resolveFileId(folder); } catch (Exception e) {}
+      }
+      if (id != null && parentIds.contains(id)) changed.add(folder);
+    }
+    return changed;
+  }
+
   private boolean isVirtualRoot(String id)
   {
     return ROOT_MYDRIVE.equals(id) || ROOT_SHARED_DRIVES.equals(id) || ROOT_SHARED_WITH_ME.equals(id) || ROOT_COMPUTERS.equals(id) || "root".equals(id);
@@ -629,12 +690,15 @@ public class GoogleDriveProvider implements FileProvider
     String parentPath = lastSlash == -1 ? "" : cleanPath.substring(0, lastSlash);
     String segment = lastSlash == -1 ? cleanPath : cleanPath.substring(lastSlash + 1);
 
-    if (segment.length() > 20 && segment.matches("^[a-zA-Z0-9_-]+$")) return segment;
-    if (isVirtualRoot(segment)) return "root";
-    if ("read".equals(segment) || "files".equals(segment)) return null;
+    // Only a first segment can be an id or a virtual root (shared drives list theirs one level down). Below a folder
+    // the same text is a name: a sub folder called "character-illustrations", "files" or "root" must be found by it
+    boolean idLike = segment.length() > 20 && segment.matches("^[a-zA-Z0-9_-]+$");
+    if (idLike && (parentPath.isEmpty() || ROOT_SHARED_DRIVES.equals(parentPath))) return segment;
+    if (parentPath.isEmpty() && isVirtualRoot(segment)) return "root";
+    if (parentPath.isEmpty() && ("read".equals(segment) || "files".equals(segment))) return null;
 
     String parentId = resolveFileId(parentPath);
-    if (parentId == null) return null;
+    if (parentId == null) return idLike ? segment : null;
 
     String listQuery = parentId.equals("root")
         ? "'root' in parents and trashed = false"
@@ -674,9 +738,8 @@ public class GoogleDriveProvider implements FileProvider
       return selectedId;
     }
 
-    if (!cleanPath.contains("/") && cleanPath.length() > 20 && cleanPath.matches("^[a-zA-Z0-9_-]+$")) return cleanPath;
-
-    return null;
+    // Not a name in that folder: an id written below a folder
+    return idLike ? segment : null;
   }
 
   @SuppressWarnings("unchecked")

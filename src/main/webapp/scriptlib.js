@@ -183,6 +183,8 @@ function alertContents(httpRequest)
       if (statdiv) statdiv.innerHTML='';
       var xd=httpRequest.responseXML;
       console.log("DEBUG: AJAX response received", xd);
+      // Not XML (a server error page, say): nothing to apply, and makeRequest's callback must still run
+      if (!xd) return;
       
       var newMsgs=xd.getElementsByTagName('message');
       if (newMsgs.length>0)
@@ -191,7 +193,8 @@ function alertContents(httpRequest)
         if (newMsg === "Saved successfully") {
           setSaveStatus('saved');
         } else {
-          showNotification(newMsg);
+          // An error stays longer: it can list the files that failed
+          showNotification(newMsg, newMsg.indexOf('Error') === 0 ? 8000 : 3000);
         }
       }
 
@@ -209,7 +212,7 @@ function alertContents(httpRequest)
         if (tagChange)
         {
           var content = "";
-          if (item.firstChild && (item.firstChild.nodeType === 3 || item.firstChild.nodeType === 4)) {
+          if (item.childNodes.length === 1 && (item.firstChild.nodeType === 3 || item.firstChild.nodeType === 4)) {
             content = item.firstChild.nodeValue;
           } else {
             content = item.textContent || item.text || "";
@@ -542,6 +545,34 @@ function webDisconnect()
  reconnect=false;
 }
 
+// The server closes a socket it has no HTTP session for, which happens after a hot redeploy: one ordinary request
+// brings the session back (this path answers with nothing and changes nothing), then the socket can be opened again.
+// A socket that opened counts as a success for wsFailCount, so these attempts are counted apart
+const WS_NO_SESSION = 4401;
+let wsNoSessionTries = 0;
+let wsNoSessionSince = 0;
+
+function wakeWsSession()
+{
+  wsOutbox = wsInFlight.concat(wsOutbox);
+  wsInFlight = [];
+  const now = Date.now();
+  if (now - wsNoSessionSince > 60000)
+  {
+    wsNoSessionSince = now;
+    wsNoSessionTries = 0;
+  }
+  wsNoSessionTries++;
+  if (wsNoSessionTries > 5)
+  {
+    reconnect = false;
+    showNotification('The connection to the server was lost. Please reload the page.', 15000);
+    return;
+  }
+  const again = function() { setTimeout(webConnect, 500); };
+  fetch('/image/wake', { credentials: 'same-origin' }).then(again, again);
+}
+
 function wsClose(event)
 {
  if (event.target==ws)
@@ -550,6 +581,12 @@ function wsClose(event)
   if (wsCloseCallBack)wsCloseCallBack();
   if (reconnect)
   {
+   if (event.code===WS_NO_SESSION)
+   {
+    wakeWsSession();
+    return;
+   }
+   wsInFlight=[];
    wsFailCount++;
    if (wsFailCount<5) setTimeout(webConnect,1000);
    else setTimeout(webConnect,15000);
@@ -576,6 +613,7 @@ function initEditor() {
     }
   });
   editor.on('change', triggerAutoSave);
+  editor.on('change', scheduleMarkdownRender);
   editor.on('cursorActivity', updateSelectionPreview);
 }
 
@@ -635,6 +673,273 @@ function toggleFolder(element) {
     content.classList.toggle('collapsed');
   }
 }
+
+// ===== Explorer: row-by-row updates =====
+// The server watches the folders this explorer shows expanded (tree_watch) and sends only what changed in them
+// (tree_change): Drive through its change feed, local disk through a watch service, SSH by listing again every
+// few seconds, and Aether's own operations right away. Rows are patched in place, so expanded folders, ticks and
+// the scroll position stay. A folder is known by the key its listing was requested with: its id, else its path.
+let treeWatchTimer = null;
+let treeWatchSent = '';
+// TreeWatcher.MAX_FOLDERS: the server watches no more folders than this per explorer
+const TREE_WATCH_MAX = 60;
+
+function treeFolderKey(li)
+{
+  return li.dataset.id || li.dataset.url;
+}
+
+function treeFolderLi(key)
+{
+  const items = document.querySelectorAll('#menu li.tree-folder, #menu li.tree-provider');
+  for (let i = 0; i < items.length; i++) if (treeFolderKey(items[i]) === key || items[i].dataset.url === key) return items[i];
+  return null;
+}
+
+function expandedTreeFolders()
+{
+  const out = [];
+  document.querySelectorAll('#menu li.tree-folder:not(.collapsed), #menu li.tree-provider:not(.collapsed)').forEach(function(li) { out.push(treeFolderKey(li)); });
+  return out;
+}
+
+// Tells the server which folders to watch; force resends after a reconnect, when the server forgot this socket
+function sendTreeWatch(force)
+{
+  if (treeWatchTimer) clearTimeout(treeWatchTimer);
+  treeWatchTimer = setTimeout(function()
+  {
+    treeWatchTimer = null;
+    if (!ws || ws.readyState !== 1) return;
+    const folders = expandedTreeFolders();
+    const sig = folders.join('\n');
+    if (!force && sig === treeWatchSent) return;
+    treeWatchSent = sig;
+    ws.send(JSON.stringify({ type: 'tree_watch', folders: folders }));
+  }, 300);
+}
+
+// One tree row, the same markup tree.jsp writes; a folder comes with its (empty, collapsed) content list
+function buildTreeItem(item)
+{
+  const type = Number(item.type);
+  const li = document.createElement('li');
+  li.dataset.url = item.path;
+  li.dataset.id = item.id || item.path;
+  li.dataset.type = type;
+  li.title = item.name;
+  li.setAttribute('onclick', 'treeItemClick(event)');
+  const label = document.createElement('span');
+  if (item.icon)
+  {
+    const img = document.createElement('img');
+    img.src = item.icon;
+    img.className = 'tree-icon';
+    label.appendChild(img);
+  }
+  else label.appendChild(document.createTextNode(type === 3 ? '📄 ' : '📁 '));
+  label.appendChild(document.createTextNode(item.name));
+  const kebab = document.createElement('span');
+  kebab.className = 'tree-kebab';
+  kebab.setAttribute('onclick', 'event.stopPropagation();showItemMenu(event, this)');
+  kebab.textContent = '⋮';
+  if (type === 3)
+  {
+    li.className = 'file-item';
+    const tick = document.createElement('input');
+    tick.type = 'checkbox';
+    tick.className = 'ctx-toggle';
+    tick.setAttribute('onclick', 'event.stopPropagation()');
+    label.className = 'tree-file-name';
+    li.appendChild(tick);
+    li.appendChild(label);
+    li.appendChild(kebab);
+    return [li];
+  }
+  li.className = 'tree-folder collapsed';
+  li.dataset.pinnable = item.pinnable ? 'true' : 'false';
+  label.className = 'tree-folder-name';
+  li.appendChild(label);
+  li.appendChild(kebab);
+  const ul = document.createElement('ul');
+  ul.className = 'folder-content collapsed';
+  return [li, ul];
+}
+
+// Same order as BrowseBean: folders before files, then by name ignoring case
+function treeRowBefore(type, name, li)
+{
+  const t = Number(li.dataset.type);
+  if (t !== type) return type < t;
+  return name.toLowerCase() < (li.getAttribute('title') || '').toLowerCase();
+}
+
+function treeApplyChanges(changes)
+{
+  if (!changes || !changes.length) return;
+  let touched = false;
+  changes.forEach(function(c)
+  {
+    const folder = treeFolderLi(c.parent);
+    const list = folder ? folder.nextElementSibling : null;
+    if (!list || list.tagName !== 'UL') return;
+    const rows = Array.prototype.filter.call(list.children, function(el) { return el.tagName === 'LI'; });
+    if (c.op === 'remove')
+    {
+      rows.forEach(function(li)
+      {
+        if (li.dataset.url !== c.path) return;
+        const content = li.nextElementSibling;
+        if (li.dataset.type != 3 && content && content.tagName === 'UL') content.remove();
+        li.remove();
+        touched = true;
+      });
+    }
+    else if (c.op === 'add' && c.item)
+    {
+      if (rows.some(function(li) { return li.dataset.url === c.item.path; })) return;
+      const type = Number(c.item.type);
+      let before = null;
+      for (let i = 0; i < rows.length && !before; i++) if (treeRowBefore(type, c.item.name, rows[i])) before = rows[i];
+      buildTreeItem(c.item).forEach(function(node) { list.insertBefore(node, before); });
+      touched = true;
+    }
+  });
+  if (touched)
+  {
+    updateTickBar();
+    updateImageOrderStrip();
+  }
+}
+
+// List one folder again (and open it), the way a click on it does
+function reloadTreeFolder(li)
+{
+  const content = li.nextElementSibling;
+  if (!content || content.tagName !== 'UL') return;
+  if (!content.id) content.id = 'tree-' + Math.random().toString(36).substr(2, 9);
+  li.classList.add('loading');
+  makeRequest('tree/' + treeFolderKey(li), 'targetId=' + content.id, false);
+  if (li.classList.contains('collapsed')) toggleFolder(li);
+}
+
+// After an explorer operation (rename, move, delete, new): the changed rows already came over the WebSocket for
+// watched folders. An open folder that is not watched (socket down) is listed again; expand also opens a closed
+// one, so a new folder is seen where it was made
+function treeOpDone(folders, expand)
+{
+  const watched = ws && ws.readyState === 1 ? treeWatchSent.split('\n') : [];
+  (folders || []).forEach(function(key)
+  {
+    if (watched.indexOf(key) >= 0) return;
+    const li = treeFolderLi(key);
+    if (li && (expand || !li.classList.contains('collapsed'))) reloadTreeFolder(li);
+  });
+}
+
+// ----- Ticked files: besides going to the AI, they can be moved or deleted together -----
+function tickedPaths()
+{
+  const out = [];
+  document.querySelectorAll('#menu .ctx-toggle:checked').forEach(function(cb)
+  {
+    const li = cb.closest('li');
+    if (li && li.dataset.url && !li.classList.contains('tree-row-busy')) out.push(li.dataset.url);
+  });
+  return out;
+}
+
+// ----- A file operation at work -----
+// The server answers only when all of it is done, and on Google Drive every file is its own call. Until then a line
+// above the tree says what is going on, the rows involved pulse and drop out of the ticked files, so they cannot go
+// into a second operation, and the folder receiving something shows its spinner. Several can run at once.
+let treeBusyOps = [];
+
+function updateTreeBusy()
+{
+  const bar = document.getElementById('tree-busy');
+  const text = document.getElementById('tree-busy-text');
+  if (!bar) return;
+  bar.classList.toggle('hidden', treeBusyOps.length === 0);
+  if (text && treeBusyOps.length) text.textContent = treeBusyOps[treeBusyOps.length - 1];
+}
+
+function treeRowsOf(paths)
+{
+  return Array.from(document.querySelectorAll('#menu li')).filter(function(li) { return paths.indexOf(li.dataset.url) >= 0; });
+}
+
+function treeFolderName(key)
+{
+  const li = treeFolderLi(key);
+  return li && li.getAttribute('title') ? li.getAttribute('title') : key.substring(key.lastIndexOf('/') + 1);
+}
+
+// rows: the explorer rows it is about, folder: the folder that receives something (both optional)
+function treeOperation(url, data, text, rows, folder)
+{
+  const busy = rows || [];
+  const target = folder ? treeFolderLi(folder) : null;
+  busy.forEach(function(li) { li.classList.add('tree-row-busy'); });
+  if (target) target.classList.add('loading');
+  treeBusyOps.push(text);
+  updateTreeBusy();
+  updateTickBar();
+  makeRequest(url, data, false, function(req)
+  {
+    busy.forEach(function(li) { li.classList.remove('tree-row-busy'); });
+    if (target) target.classList.remove('loading');
+    treeBusyOps.splice(treeBusyOps.indexOf(text), 1);
+    updateTreeBusy();
+    updateTickBar();
+    if (req.status !== 200) showNotification('No answer from the server' + (req.status ? ' (' + req.status + ')' : '') + ': check the files before trying again.', 8000);
+  });
+}
+
+function updateTickBar()
+{
+  const bar = document.getElementById('tick-bar');
+  if (!bar) return;
+  const n = tickedPaths().length;
+  bar.classList.toggle('hidden', n === 0);
+  const count = document.getElementById('tick-count');
+  if (count) count.textContent = n + (n === 1 ? ' file ticked' : ' files ticked');
+}
+
+function untickAll()
+{
+  document.querySelectorAll('#menu .ctx-toggle:checked').forEach(function(cb) { cb.checked = false; });
+  updateTickBar();
+  updateImageOrderStrip();
+}
+
+function deleteTickedFiles()
+{
+  const paths = tickedPaths();
+  if (!paths.length) return;
+  const what = paths.length === 1 ? '"' + paths[0].substring(paths[0].lastIndexOf('/') + 1) + '"' : paths.length + ' ticked files';
+  showConfirm('Delete ' + what + '?', function()
+  {
+    treeOperation('deleteitem/' + paths[0], 'paths=' + encodeURIComponent(JSON.stringify(paths)), 'Deleting ' + (paths.length === 1 ? pathName(paths[0]) : paths.length + ' files') + '…', treeRowsOf(paths));
+  }, 'Delete');
+}
+
+function moveTickedFiles()
+{
+  const paths = tickedPaths();
+  if (!paths.length) return;
+  startMoveItem(paths.length === 1 ? paths[0] : null, paths.length === 1 ? paths[0].substring(paths[0].lastIndexOf('/') + 1) : paths.length + ' files', paths.length > 1 ? paths : null);
+}
+
+document.addEventListener('DOMContentLoaded', function()
+{
+  const menu = document.getElementById('menu');
+  if (menu && window.MutationObserver) new MutationObserver(function()
+  {
+    sendTreeWatch(false);
+    updateTickBar();
+  }).observe(menu, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+});
 
 function searchFiles(query) {
   if (!query) return makeRequest('menu', '', false);
@@ -787,7 +1092,8 @@ function createNewFolder() {
   showNewItemDialog('folder');
 }
 
-function showNewItemDialog(type) {
+// parent: the folder to create in (from a folder's ⋮ menu); without it, beside the open file or in the working directory
+function showNewItemDialog(type, parent) {
   const dialog = document.getElementById('new-item-dialog');
   const title = document.getElementById('dialog-title');
   const input = document.getElementById('new-item-name');
@@ -809,13 +1115,14 @@ function showNewItemDialog(type) {
       if (type === 'file' && !name.includes('.')) name += '.md';
 
       let parentUrl = window.workingDir;
-      if (currentFileUrl) {
+      if (parent) parentUrl = parent;
+      else if (currentFileUrl) {
         const lastSlash = currentFileUrl.lastIndexOf('/');
         if (lastSlash !== -1) parentUrl = currentFileUrl.substring(0, lastSlash);
       }
       
       if (!parentUrl) return;
-      makeRequest('new/' + parentUrl, 'name=' + encodeURIComponent(name) + '&type=' + type, false);
+      treeOperation('new/' + parentUrl, 'name=' + encodeURIComponent(name) + '&type=' + type, 'Creating ' + name + '…', null, parentUrl);
     }
   };
   dialog.addEventListener('close', onClose);
@@ -902,6 +1209,21 @@ function showItemMenu(event, kebabEl) {
     menu.appendChild(setWd);
   }
 
+  if (li.dataset.type == 2) {
+    const newFolder = document.createElement('div');
+    newFolder.className = 'dropdown-item';
+    newFolder.textContent = 'New Folder';
+    newFolder.onclick = function() { closeItemMenu(); showNewItemDialog('folder', treeFolderKey(li)); };
+    menu.appendChild(newFolder);
+    if (window.cutItem) {
+      const paste = document.createElement('div');
+      paste.className = 'dropdown-item';
+      paste.textContent = 'Paste here (' + window.cutItem.name + ')';
+      paste.onclick = function() { closeItemMenu(); pasteMovedItem(treeFolderKey(li)); };
+      menu.appendChild(paste);
+    }
+  }
+
   if (imgUrl && currentFileUrl === imgUrl && li.dataset.type == 3 && isImageFile(itemName) && itemPath !== imgUrl) {
     const addLayer = document.createElement('div');
     addLayer.className = 'dropdown-item';
@@ -927,7 +1249,7 @@ function showItemMenu(event, kebabEl) {
   del.textContent = 'Delete';
   del.onclick = function() {
     closeItemMenu();
-    showConfirm('Delete "' + itemName + '"?', function() { makeRequest('deleteitem/' + itemPath, '', false); }, 'Delete');
+    showConfirm('Delete "' + itemName + '"?', function() { treeOperation('deleteitem/' + itemPath, '', 'Deleting ' + itemName + '…', [li]); }, 'Delete');
   };
   menu.appendChild(del);
 
@@ -981,7 +1303,7 @@ function showRenameDialog(path, currentName) {
     if (dialog.returnValue === 'create') {
       const newName = input.value.trim();
       if (!newName || newName === currentName) return;
-      makeRequest('rename/' + path, 'newname=' + encodeURIComponent(newName), false);
+      treeOperation('rename/' + path, 'newname=' + encodeURIComponent(newName), 'Renaming ' + currentName + '…', treeRowsOf([path]));
     }
   };
   dialog.addEventListener('close', onClose);
@@ -991,8 +1313,9 @@ function showRenameDialog(path, currentName) {
 // navigates to the destination folder (via the existing working-directory pin) and taps Paste.
 window.cutItem = null;
 
-function startMoveItem(path, name) {
-  window.cutItem = { path: path, name: name };
+// paths: several items moved together (the ticked files); path and name then describe the group
+function startMoveItem(path, name, paths) {
+  window.cutItem = { path: path, name: name, paths: paths || null };
   const chip = document.getElementById('move-chip');
   const chipText = document.getElementById('move-chip-text');
   if (chipText) chipText.textContent = 'Moving: ' + name;
@@ -1009,10 +1332,13 @@ function cancelMoveItem() {
   if (pasteBtn) pasteBtn.classList.add('hidden');
 }
 
-function pasteMovedItem() {
-  if (!window.cutItem || !window.workingDir) return;
-  const destination = window.workingDir + '/' + window.cutItem.name;
-  makeRequest('movefile/' + window.cutItem.path, 'destination=' + encodeURIComponent(destination), false);
+// folder: the destination from a folder's ⋮ menu; the header's paste button uses the working directory
+function pasteMovedItem(folder) {
+  const target = typeof folder === 'string' ? folder : window.workingDir;
+  if (!window.cutItem || !target) return;
+  const text = 'Moving ' + window.cutItem.name + ' to ' + treeFolderName(target) + '…';
+  if (window.cutItem.paths) treeOperation('movefile/' + window.cutItem.paths[0], 'paths=' + encodeURIComponent(JSON.stringify(window.cutItem.paths)) + '&folder=' + encodeURIComponent(target), text, treeRowsOf(window.cutItem.paths), target);
+  else treeOperation('movefile/' + window.cutItem.path, 'destination=' + encodeURIComponent(target + '/' + window.cutItem.name), text, treeRowsOf([window.cutItem.path]), target);
   cancelMoveItem();
 }
 
@@ -1028,9 +1354,10 @@ function isImageFile(filename) {
   return IMAGE_EXTENSIONS.includes(filename.substring(lastDot + 1).toLowerCase());
 }
 
-// Videos and 3D models open in their own viewers, like images; none of them is ever treated as text
+// Videos, audio and 3D models open in their own viewers, like images; none of them is ever treated as text
 const VIDEO_EXTENSIONS = ['mp4', 'm4v', 'webm', 'mov'];
 const MODEL_EXTENSIONS = ['glb'];
+const AUDIO_EXTENSIONS = ['mp3', 'wav', 'ogg', 'oga', 'opus', 'm4a', 'aac', 'flac'];
 
 function fileExtension(filename) {
   if (!filename) return '';
@@ -1046,14 +1373,26 @@ function is3dFile(filename) {
   return MODEL_EXTENSIONS.includes(fileExtension(filename));
 }
 
+function isAudioFile(filename) {
+  return AUDIO_EXTENSIONS.includes(fileExtension(filename));
+}
+
 function isViewerFile(filename) {
-  return isImageFile(filename) || isVideoFile(filename) || is3dFile(filename);
+  return isImageFile(filename) || isVideoFile(filename) || is3dFile(filename) || isAudioFile(filename);
+}
+
+// Markdown stays a text file (autosave, AI edits, the editor all apply): the viewer only shows it another way
+function isMarkdownFile(filename) {
+  const ext = fileExtension(filename);
+  return ext === 'md' || ext === 'markdown';
 }
 
 function viewForFile(filename) {
   if (isImageFile(filename)) return 'image';
   if (isVideoFile(filename)) return 'video';
   if (is3dFile(filename)) return 'model';
+  if (isAudioFile(filename)) return 'audio';
+  if (isMarkdownFile(filename) && markdownViewPreferred()) return 'markdown';
   return 'editor';
 }
 
@@ -1384,7 +1723,11 @@ function updateImageOrderStrip() {
 }
 
 document.addEventListener('change', function(e) {
-  if (e.target && e.target.classList && e.target.classList.contains('ctx-toggle')) updateImageOrderStrip();
+  if (e.target && e.target.classList && e.target.classList.contains('ctx-toggle'))
+  {
+    updateImageOrderStrip();
+    updateTickBar();
+  }
 });
 // The open file changes in many places; a cheap signature check keeps the strip in step without hooking each one
 setInterval(updateImageOrderStrip, 800);
@@ -1414,11 +1757,20 @@ function showView(view) {
   const modelCont = document.getElementById('model-container');
   if (videoCont) videoCont.classList.toggle('hidden', view !== 'video');
   if (modelCont) modelCont.classList.toggle('hidden', view !== 'model');
+  const audioCont = document.getElementById('audio-container');
+  if (audioCont) audioCont.classList.toggle('hidden', view !== 'audio');
+  const markdownCont = document.getElementById('markdown-container');
+  if (markdownCont) markdownCont.classList.toggle('hidden', view !== 'markdown');
   // A hidden player must not keep sounding, and a hidden 3D canvas must not keep the GPU busy
   if (view !== 'video') pauseVideoViewer();
+  if (view !== 'audio') pauseAudioViewer();
+  if (view !== 'markdown') pauseMarkdownMedia();
   if (view === 'model') requestAnimationFrame(resizeModelViewer);
+  if (view === 'audio') requestAnimationFrame(drawAudioWave);
+  updateMarkdownTools(view);
+  if (view === 'markdown') showMarkdownView();
 
-  if (view === 'video' || view === 'model') {
+  if (view === 'video' || view === 'model' || view === 'audio' || view === 'markdown') {
     const mediaPane = document.getElementById('pane-editor');
     if (workspace && mediaPane && window.innerWidth <= 768) workspace.scrollTo({ left: mediaPane.offsetLeft, behavior: 'smooth' });
   }
@@ -1526,10 +1878,14 @@ function updateEditorFromBuffer() {
     if (saveTimeout) { clearTimeout(saveTimeout); saveTimeout = null; }
     lastSavedContent = content;
     lastSavedFileUrl = currentFileUrl;
+    editorDocUrl = currentFileUrl;
     setSaveStatus(''); // Clear status on load
+    // Every load ends here, a reload of the page too: a document opens the way the last one was looked at
+    const inViewer = isMarkdownFile(currentFileUrl) && markdownViewPreferred();
+    if (inViewer) showView('markdown');
     setTimeout(() => {
       editor.refresh();
-      editor.focus();
+      if (!inViewer) editor.focus();
     }, 10);
     console.log("DEBUG: updateEditorFromBuffer() finished successfully");
   } catch (err) {
@@ -1637,6 +1993,7 @@ function initAppState()
       if (window.workingDir || window.openedFile) {
         console.log("Restoring from session - WD:", window.workingDir, "File:", window.openedFile);
         if (window.openedFile) {
+          currentFileUrl = window.openedFile;
           showView('editor');
           makeRequest('read/' + window.openedFile, null, false);
         }
@@ -1767,6 +2124,7 @@ function wsSend(message)
 
 // ===== Agent runs: cursors, reconnect, steering, cross-device approvals =====
 let wsOutbox = [];
+let wsInFlight = [];
 let runCursors = {};      // runId -> last applied event seq (replay de-duplication)
 let runList = [];         // run summaries of this user (all devices)
 let viewedRun = null;     // summary of the run working on the chat shown here
@@ -1786,7 +2144,10 @@ function sendHello()
 {
   if (!ws || ws.readyState !== 1) return;
   ws.send(JSON.stringify({ type: 'hello', clientId: aiClientId, visible: !document.hidden, cursors: runCursors }));
+  // Kept until the socket is known to be good: one the server turns away (see wakeWsSession) processes none of them
+  wsInFlight = wsOutbox.slice();
   while (wsOutbox.length > 0) ws.send(wsOutbox.shift());
+  sendTreeWatch(true);
 }
 
 function startWsKeepalive()
@@ -2390,11 +2751,66 @@ function setAIConfig(agents, models)
   }
 
   // Add onchange listeners to save config on change
-  if (modelSelect) modelSelect.onchange = saveAIConfig;
+  if (modelSelect) modelSelect.onchange = function() { renderThinkingOptions(); saveAIConfig(); };
   if (thinkingSelect) thinkingSelect.onchange = saveAIConfig;
 
   // Restore saved settings from aether.ing.json
   restoreAIConfig();
+}
+
+// The thinking choices of a chat model. A provider that describes its models (hemera) says what each one takes:
+// its efforts in the model's own order, plus "off" (and "on" when it has no efforts) where thinking can be
+// switched as a whole. Null: the model reports no thinking, nothing to choose. A model the provider says nothing
+// about keeps the fixed choices.
+var DEFAULT_THINKING_CHOICES = ['off', 'low', 'medium', 'high'];
+
+function thinkingChoicesFor(model)
+{
+  const all = window.thinkingInfo || {};
+  if (!Object.prototype.hasOwnProperty.call(all, model)) return { choices: DEFAULT_THINKING_CHOICES, start: null };
+  const info = all[model];
+  if (!info) return null;
+  const efforts = Array.isArray(info.efforts) ? info.efforts.filter(function(e) { return typeof e === 'string'; }) : [];
+  const choices = efforts.slice();
+  const hasOff = choices.indexOf('off') >= 0 || choices.indexOf('none') >= 0;
+  if (info['switch'] === true)
+  {
+    if (!hasOff) choices.unshift('off');
+    if (efforts.length == 0) choices.push('on');
+  }
+  if (choices.length == 0) return null;
+  let start = null;
+  // A model that only thinks when asked starts switched off; otherwise the effort it names as its default
+  if (info.on === false && info['switch'] === true) start = choices.indexOf('off') >= 0 ? 'off' : 'none';
+  else if (typeof info['default'] === 'string' && choices.indexOf(info['default']) >= 0) start = info['default'];
+  else if (efforts.length == 0) start = info.on === false ? 'off' : 'on';
+  return { choices: choices, start: start };
+}
+
+// Rebuilds the thinking selector for the chosen chat model: the choice made before is kept when this model
+// offers it too, otherwise the model's own default is selected
+function renderThinkingOptions(wanted)
+{
+  const select = document.getElementById('thinking-mode');
+  const modelSelect = document.getElementById('model-select');
+  if (!select || !modelSelect) return;
+  const offer = thinkingChoicesFor(modelSelect.value);
+  const before = wanted || select.value;
+  select.textContent = '';
+  select.disabled = !offer;
+  const choices = offer ? offer.choices : ['off'];
+  choices.forEach(function(choice)
+  {
+    const opt = document.createElement('option');
+    opt.value = choice;
+    opt.textContent = '🧠 Thinking: ' + (offer ? choice : 'none');
+    select.appendChild(opt);
+  });
+  select.title = offer ? 'How much the model thinks before it answers' : 'This model does not think before it answers';
+  if (!offer) return;
+  if (choices.indexOf(before) >= 0) select.value = before;
+  else if (offer.start) select.value = offer.start;
+  if (typeof updateAiOptionsSummary === 'function') updateAiOptionsSummary();
 }
 
 function saveAIConfig()
@@ -2417,7 +2833,9 @@ function restoreAIConfig()
   var model3dSelect = document.getElementById('model3d-model-select');
   if (cfg.video_model && videoModelSelect) videoModelSelect.value = cfg.video_model;
   if (cfg.model3d_model && model3dSelect) model3dSelect.value = cfg.model3d_model;
-  if (cfg.thinking_mode && thinkingSelect) thinkingSelect.value = cfg.thinking_mode;
+  var audioModelSelect = document.getElementById('audio-model-select');
+  if (cfg.audio_model && audioModelSelect) audioModelSelect.value = cfg.audio_model;
+  if (thinkingSelect) renderThinkingOptions(cfg.thinking_mode);
   if (cfg.agent_id && agentSelect)
   {
     agentSelect.value = cfg.agent_id;
@@ -2655,6 +3073,11 @@ function onAIWsMessage(event)
     if (data.viewing) setViewedRun(data.run);
     return;
   }
+  if (data.type === 'tree_change')
+  {
+    treeApplyChanges(data.changes);
+    return;
+  }
   if (data.type === 'view_state')
   {
     setViewedRun(data.run);
@@ -2745,7 +3168,7 @@ function onAIWsMessage(event)
     
     removeToolProgress();
     // Render performance statistics if available (appends to last message, which could be the variants block)
-    if ((data.eval_count || data.total_duration) && data.responseType !== 'image' && data.responseType !== 'video' && data.responseType !== '3d') renderAiStats(data);
+    if ((data.eval_count || data.total_duration) && data.responseType !== 'image' && data.responseType !== 'video' && data.responseType !== '3d' && data.responseType !== 'audio') renderAiStats(data);
 
     aiResponseBuffer = "";
     currentResponseTarget = null;
@@ -2894,7 +3317,7 @@ function renderCommandEntry(entry, timeStr)
     else appendMessage('ai', entry.content || '', null, timeStr, entry.model);
   }
   else if (entry.responseType === 'image') appendImageResult(entry.content, entry.input, timeStr, entry.model);
-  else if (entry.responseType === 'video' || entry.responseType === '3d') appendMediaResult(entry.responseType, entry.content, timeStr, entry.model);
+  else if (entry.responseType === 'video' || entry.responseType === '3d' || entry.responseType === 'audio') appendMediaResult(entry.responseType, entry.content, timeStr, entry.model, entry.script);
   else appendMessage('ai', entry.content || '', null, timeStr, entry.model);
 }
 
@@ -3110,6 +3533,17 @@ function openFileInEditor(fullPath)
 // Re-list the working directory in the sidebar after the AI changed files on disk
 function refreshTreeExplorer()
 {
+  // With the socket up the server compares the watched folders and sends only the rows that changed
+  if (ws && ws.readyState === 1 && treeWatchSent)
+  {
+    ws.send(JSON.stringify({ type: 'tree_refresh' }));
+    // The server compares only watched folders: expanded ones, the first TREE_WATCH_MAX of them. A working
+    // directory that is collapsed or beyond that is listed again here, which also opens it
+    const row = window.workingDir ? treeFolderLi(window.workingDir) : null;
+    const at = row ? treeWatchSent.split('\n').indexOf(treeFolderKey(row)) : -1;
+    if (row && (row.classList.contains('collapsed') || at < 0 || at >= TREE_WATCH_MAX)) reloadTreeFolder(row);
+    return;
+  }
   if (!window.workingDir) return;
   var items = document.querySelectorAll('.tree-folder, .tree-provider');
   for (var i = 0; i < items.length; i++)
@@ -3313,13 +3747,88 @@ function onAgentChange()
   updateImageOrderStrip();
   updateCharacterBar();
   updateMediaControls();
+  updateAudioControls();
   const taskOptions = document.getElementById('task-options');
   if (taskOptions) taskOptions.classList.toggle('hidden', !(currentAgent && currentAgent.behavior === 'autonomous'));
   fillReviewerSelect();
 
+  applyAiOptionsState();
   console.log('Agent changed to:', currentAgent ? currentAgent.id : 'null', 'Commands:', currentAgent && currentAgent.commands ? currentAgent.commands.length : 0);
   renderAgentCommands();
 }
+
+// ----- AI options panel -----
+// Models and generation settings sit in a panel that folds into one summary line. Open or closed is remembered
+// per agent; without a remembered choice it starts open on a desktop and closed on a phone. Focusing the prompt
+// on a phone folds it away (without remembering that), so the keyboard leaves room for the chat.
+function aiOptionsKey()
+{
+  return 'aiOptionsOpen:' + (currentAgent ? currentAgent.id : '');
+}
+
+function applyAiOptionsState()
+{
+  const box = document.getElementById('ai-options');
+  if (!box) return;
+  let saved = null;
+  try { saved = localStorage.getItem(aiOptionsKey()); } catch (e) {}
+  const open = saved === null ? window.innerWidth > 768 : saved === '1';
+  box.classList.toggle('collapsed', !open);
+  updateAiOptionsSummary();
+}
+
+function toggleAiOptions()
+{
+  const box = document.getElementById('ai-options');
+  if (!box) return;
+  const open = box.classList.contains('collapsed');
+  box.classList.toggle('collapsed', !open);
+  try { localStorage.setItem(aiOptionsKey(), open ? '1' : '0'); } catch (e) {}
+  updateAiOptionsSummary();
+}
+
+// The visible model choices without their provider tag, the thinking level when on, and the image size when set
+function updateAiOptionsSummary()
+{
+  const summary = document.getElementById('ai-options-summary');
+  if (!summary) return;
+  const parts = [];
+  ['model-select', 'image-model-select', 'video-model-select', 'model3d-model-select', 'audio-model-select'].forEach(function(id)
+  {
+    const sel = document.getElementById(id);
+    if (!sel || sel.classList.contains('hidden') || sel.selectedIndex < 0) return;
+    parts.push(sel.options[sel.selectedIndex].textContent.replace(/\[[^\]]*\]\s*/, '').trim());
+  });
+  const thinking = document.getElementById('thinking-mode');
+  if (thinking && !thinking.disabled && thinking.value && thinking.value !== 'off' && thinking.value !== 'none') parts.push('🧠 ' + thinking.value);
+  const imageControls = document.getElementById('image-ai-controls');
+  const size = document.getElementById('image-size');
+  if (imageControls && !imageControls.classList.contains('hidden') && size && size.value !== 'auto') parts.push(size.value);
+  const audioControls = document.getElementById('audio-ai-controls');
+  const voice = document.getElementById('audio-voice-select');
+  const language = document.getElementById('audio-language');
+  if (audioControls && !audioControls.classList.contains('hidden') && voice && voice.value) parts.push('🗣 ' + voice.value);
+  if (audioControls && !audioControls.classList.contains('hidden') && language && language.value) parts.push('🌐 ' + language.value);
+  summary.textContent = parts.length ? parts.join(' · ') : 'Options';
+}
+
+document.addEventListener('DOMContentLoaded', function()
+{
+  const body = document.getElementById('ai-options-body');
+  if (body)
+  {
+    body.addEventListener('change', updateAiOptionsSummary);
+    // menu.jsp re-renders the model selects; the summary follows
+    const selectors = document.getElementById('ai-selectors');
+    if (selectors && window.MutationObserver) new MutationObserver(updateAiOptionsSummary).observe(selectors, { childList: true });
+  }
+  const input = document.getElementById('chat-input');
+  if (input) input.addEventListener('focus', function()
+  {
+    const box = document.getElementById('ai-options');
+    if (box && window.innerWidth <= 768) box.classList.add('collapsed');
+  });
+});
 
 // Reviewer choices mirror the text models of the model select; empty means no reviewer gate
 function fillReviewerSelect()
@@ -3386,7 +3895,9 @@ function sendChatMessage(message, commandId, commandLabel)
 
   const agentId = document.getElementById('agent-select').value;
   const modelId = document.getElementById('model-select').value;
-  const thinkingMode = document.getElementById('thinking-mode').value;
+  const thinkingSelect = document.getElementById('thinking-mode');
+  // A model that reports no thinking is sent no choice at all
+  const thinkingMode = thinkingSelect.disabled ? null : thinkingSelect.value;
   
   const fullAgentId = commandId ? agentId + ':' + commandId : agentId;
 
@@ -3437,6 +3948,12 @@ function sendChatMessage(message, commandId, commandLabel)
     if (mediaModel && mediaModel.value) payload[kind + '_model_id'] = mediaModel.value;
     payload[kind + '_params'] = mediaParamsFromPane(kind);
   });
+  if (currentAgent && currentAgent.audio)
+  {
+    const audioModel = document.getElementById('audio-model-select');
+    if (audioModel && audioModel.value) payload.audio_model_id = audioModel.value;
+    payload.audio_params = audioParamsFromPane();
+  }
   if (currentAgent && currentAgent.image)
   {
     const imageModel = document.getElementById('image-model-select');
@@ -4550,6 +5067,12 @@ let imgSaving = false;
 let imgSaveWaiters = [];
 let imgViewerReady = false;
 let imgChecker = null;
+// 'view': one finger or the mouse pans the picture; 'edit': it moves, scales and rotates layers.
+// Two fingers always zoom and pan, in both modes.
+let imgMode = 'view';
+let imgPointers = {};
+let imgPinch = null;
+let imgLastTap = null;
 
 function encodePath(path)
 {
@@ -4679,9 +5202,24 @@ function ensureImageViewer()
     if (!imgDoc) return;
     e.preventDefault();
     const rect = canvas.getBoundingClientRect();
-    zoomImageAt(e.clientX - rect.left, e.clientY - rect.top, e.deltaY < 0 ? 1.1 : 1 / 1.1);
+    // A trackpad pinch arrives as a wheel event with ctrlKey and small steps: follow it smoothly
+    const factor = e.ctrlKey ? Math.exp(-e.deltaY * 0.01) : (e.deltaY < 0 ? 1.1 : 1 / 1.1);
+    zoomImageAt(e.clientX - rect.left, e.clientY - rect.top, factor);
     renderImageCanvas();
   }, { passive: false });
+  // Safari on a Mac reports a trackpad pinch as gesture events instead; on a phone the pointers handle it
+  let gestureScale = 1;
+  canvas.addEventListener('gesturestart', function(e) { e.preventDefault(); gestureScale = 1; });
+  canvas.addEventListener('gesturechange', function(e)
+  {
+    e.preventDefault();
+    if (!imgDoc || Object.keys(imgPointers).length > 0) return;
+    const rect = canvas.getBoundingClientRect();
+    zoomImageAt(e.clientX - rect.left, e.clientY - rect.top, e.scale / gestureScale);
+    gestureScale = e.scale;
+    renderImageCanvas();
+  });
+  updateImageModeButton();
   if (window.ResizeObserver) new ResizeObserver(function() { renderImageCanvas(); }).observe(stage);
 }
 
@@ -4806,7 +5344,7 @@ function renderImageCanvas()
 
   // Selection frame and handles in screen pixels, so they keep their size at any zoom
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const sel = selectedLayer();
+  const sel = imgMode === 'edit' ? selectedLayer() : null;
   const g = sel ? layerGeometry(sel) : null;
   if (g)
   {
@@ -4873,6 +5411,83 @@ function imageHitTest(sx, sy)
   return { mode: 'pan', layer: null };
 }
 
+function setImageMode(mode)
+{
+  imgMode = mode;
+  if (mode === 'view') imgSelectedId = null;
+  updateImageModeButton();
+  renderImageCanvas();
+  renderLayerPanel();
+}
+
+function updateImageModeButton()
+{
+  const btn = document.getElementById('image-mode-btn');
+  if (!btn) return;
+  btn.textContent = imgMode === 'view' ? '✋ View' : '✥ Edit';
+  btn.title = imgMode === 'view' ? 'Dragging pans the picture. Tap to move, scale and rotate layers instead' : 'Dragging moves, scales and rotates layers. Tap to pan the picture instead';
+  btn.classList.toggle('active', imgMode === 'edit');
+}
+
+// Two pointers on the canvas: zoom by the change in their distance and pan with their midpoint
+function startImagePinch(rect)
+{
+  const ids = Object.keys(imgPointers);
+  const a = imgPointers[ids[0]];
+  const b = imgPointers[ids[1]];
+  const mx = (a.x + b.x) / 2 - rect.left;
+  const my = (a.y + b.y) / 2 - rect.top;
+  // A layer the first finger had started to drag goes back where it was
+  if (imgDrag && imgDrag.changed)
+  {
+    const sel = selectedLayer();
+    if (sel)
+    {
+      sel.x = imgDrag.x;
+      sel.y = imgDrag.y;
+      sel.scale = imgDrag.scale;
+      sel.rotation = imgDrag.rotation;
+    }
+  }
+  imgDrag = null;
+  imgPinch = { dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), doc: screenToDoc(mx, my), scale: imgView.scale };
+}
+
+function moveImagePinch(rect)
+{
+  const ids = Object.keys(imgPointers);
+  if (ids.length < 2) return;
+  const a = imgPointers[ids[0]];
+  const b = imgPointers[ids[1]];
+  const mx = (a.x + b.x) / 2 - rect.left;
+  const my = (a.y + b.y) / 2 - rect.top;
+  const dist = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+  imgView.scale = Math.max(0.02, Math.min(32, imgPinch.scale * dist / imgPinch.dist));
+  imgView.ox = mx - imgPinch.doc.x * imgView.scale;
+  imgView.oy = my - imgPinch.doc.y * imgView.scale;
+  renderImageCanvas();
+}
+
+// Double tap toggles between fitting the pane and 100% around the tapped point
+function imageDoubleTap(e, sx, sy)
+{
+  const now = Date.now();
+  const last = imgLastTap;
+  imgLastTap = { t: now, x: e.clientX, y: e.clientY };
+  if (!last || now - last.t > 300 || Math.hypot(e.clientX - last.x, e.clientY - last.y) > 30) return false;
+  imgLastTap = null;
+  const stage = document.getElementById('image-stage');
+  const fit = Math.min((stage.clientWidth - 32) / imgDoc.width, (stage.clientHeight - 32) / imgDoc.height);
+  if (imgView.scale < 0.99 || imgView.scale > 1.01) zoomImageAt(sx, sy, 1 / imgView.scale);
+  else if (fit < 0.99 || fit > 1.01)
+  {
+    imageZoom(0);
+    return true;
+  }
+  renderImageCanvas();
+  return true;
+}
+
 function onImagePointerDown(e)
 {
   if (!imgDoc) return;
@@ -4880,18 +5495,40 @@ function onImagePointerDown(e)
   const rect = canvas.getBoundingClientRect();
   const sx = e.clientX - rect.left;
   const sy = e.clientY - rect.top;
+  imgPointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+  canvas.setPointerCapture(e.pointerId);
+  e.preventDefault();
+  if (Object.keys(imgPointers).length >= 2)
+  {
+    startImagePinch(rect);
+    return;
+  }
+  if (e.pointerType !== 'mouse' && imageDoubleTap(e, sx, sy))
+  {
+    imgDrag = null;
+    return;
+  }
+  if (imgMode === 'view')
+  {
+    imgDrag = { mode: 'pan', sx: sx, sy: sy, ox: imgView.ox, oy: imgView.oy, changed: false };
+    return;
+  }
   const hit = imageHitTest(sx, sy);
   imgSelectedId = hit.layer ? hit.layer.id : null;
   const l = hit.layer;
   imgDrag = { mode: hit.mode, sx: sx, sy: sy, x: l ? l.x : 0, y: l ? l.y : 0, scale: l ? (l.scale || 1) : 1, rotation: l ? (l.rotation || 0) : 0, ox: imgView.ox, oy: imgView.oy, changed: false };
-  canvas.setPointerCapture(e.pointerId);
-  e.preventDefault();
   renderImageCanvas();
   renderLayerPanel();
 }
 
 function onImagePointerMove(e)
 {
+  if (imgPointers[e.pointerId]) imgPointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+  if (imgPinch)
+  {
+    moveImagePinch(e.currentTarget.getBoundingClientRect());
+    return;
+  }
   if (!imgDrag) return;
   const rect = e.currentTarget.getBoundingClientRect();
   const sx = e.clientX - rect.left;
@@ -4932,6 +5569,14 @@ function onImagePointerMove(e)
 
 function onImagePointerUp(e)
 {
+  delete imgPointers[e.pointerId];
+  // After a pinch the remaining finger does nothing until it lifts, so the picture does not jump
+  if (imgPinch)
+  {
+    if (Object.keys(imgPointers).length < 2) imgPinch = null;
+    imgDrag = null;
+    return;
+  }
   if (!imgDrag) return;
   if (imgDrag.changed) scheduleImageSave();
   imgDrag = null;
@@ -4993,7 +5638,7 @@ function renderLayerPanel()
       }, 'Remove');
     };
 
-    row.onclick = function() { imgSelectedId = layer.id; renderImageCanvas(); renderLayerPanel(); };
+    row.onclick = function() { imgSelectedId = layer.id; setImageMode('edit'); };
     row.appendChild(eye);
     row.appendChild(name);
     row.appendChild(up);
@@ -5282,6 +5927,198 @@ function saveVideoFrame()
     });
   }, 'image/png');
 }
+
+// ----- Audio -----
+// The browser's own player, with a waveform above it that shows where the speech and the pauses are and jumps
+// on a tap. The waveform is decoded from the whole file here, so long recordings go without one
+const AUDIO_WAVE_MAX_BYTES = 40 * 1024 * 1024;
+let audioUrl = null;
+let audioPeaks = null;      // [min, max] per slice of the recording, null while loading or without a waveform
+let audioWaveFrame = null;
+
+function openAudioViewer()
+{
+  clearFilenameLoading();
+  const player = document.getElementById('audio-player');
+  const info = document.getElementById('audio-info');
+  const title = document.getElementById('audio-title');
+  const rate = document.getElementById('audio-rate');
+  if (!player) return;
+  audioUrl = currentFileUrl;
+  audioPeaks = null;
+  if (title) title.textContent = pathName(audioUrl);
+  if (info) info.textContent = 'Loading…';
+  player.onloadedmetadata = function()
+  {
+    if (info) info.textContent = formatSeconds(player.duration);
+    drawAudioWave();
+  };
+  player.onerror = function()
+  {
+    if (info) info.textContent = 'The browser cannot play this audio';
+  };
+  player.src = mediaUrlFor(audioUrl);
+  player.load();
+  // load() resets the speed: the chosen one applies to every recording opened after it
+  player.defaultPlaybackRate = player.playbackRate = rate ? parseFloat(rate.value) || 1 : 1;
+  showView('audio');
+  loadAudioWave(audioUrl);
+}
+
+function pauseAudioViewer()
+{
+  const player = document.getElementById('audio-player');
+  if (player && !player.paused) player.pause();
+}
+
+function toggleAudioLoop(on)
+{
+  const player = document.getElementById('audio-player');
+  if (player) player.loop = !!on;
+}
+
+function setAudioRate(value)
+{
+  const player = document.getElementById('audio-player');
+  if (player) player.defaultPlaybackRate = player.playbackRate = parseFloat(value) || 1;
+}
+
+function loadAudioWave(url)
+{
+  drawAudioWave();
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx || !window.fetch) return;
+  fetch(mediaUrlFor(url)).then(function(r)
+  {
+    const length = parseInt(r.headers.get('Content-Length') || '0', 10);
+    if (r.ok && length <= AUDIO_WAVE_MAX_BYTES) return r.arrayBuffer();
+    if (r.body && r.body.cancel) r.body.cancel();
+    return null;
+  }).then(function(buffer)
+  {
+    if (!buffer || url !== audioUrl) return null;
+    const ctx = new Ctx();
+    return new Promise(function(resolve, reject)
+    {
+      // The callback form: older Safari has no promise from decodeAudioData
+      const p = ctx.decodeAudioData(buffer, resolve, reject);
+      if (p && p.catch) p.catch(function() {});
+    }).then(function(decoded)
+    {
+      if (ctx.close) ctx.close();
+      return decoded;
+    });
+  }).then(function(decoded)
+  {
+    if (!decoded || url !== audioUrl) return;
+    audioPeaks = wavePeaks(decoded, 2000);
+    drawAudioWave();
+  }).catch(function(e) { console.log('No waveform for this recording:', e); });
+}
+
+function wavePeaks(buffer, slices)
+{
+  const data = buffer.getChannelData(0);
+  const step = Math.max(1, Math.floor(data.length / slices));
+  const peaks = [];
+  for (let start = 0; start < data.length; start += step)
+  {
+    let min = 0;
+    let max = 0;
+    const end = Math.min(data.length, start + step);
+    for (let i = start; i < end; i++)
+    {
+      if (data[i] < min) min = data[i];
+      else if (data[i] > max) max = data[i];
+    }
+    peaks.push([min, max]);
+  }
+  // Relative to the loudest moment, so a quiet recording still shows its shape
+  let loudest = 0.05;
+  peaks.forEach(function(p) { loudest = Math.max(loudest, -p[0], p[1]); });
+  return peaks.map(function(p) { return [p[0] / loudest, p[1] / loudest]; });
+}
+
+// The loudest swing of the slices under one pixel column
+function wavePeakAt(from, to)
+{
+  let min = 0;
+  let max = 0;
+  for (let i = from; i < to && i < audioPeaks.length; i++)
+  {
+    if (audioPeaks[i][0] < min) min = audioPeaks[i][0];
+    if (audioPeaks[i][1] > max) max = audioPeaks[i][1];
+  }
+  return [min, max];
+}
+
+function drawAudioWave()
+{
+  const canvas = document.getElementById('audio-wave');
+  const player = document.getElementById('audio-player');
+  if (!canvas || !player) return;
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (!w || !h) return;
+  const dpr = window.devicePixelRatio || 1;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr))
+  {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  const g = canvas.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const styles = getComputedStyle(canvas);
+  const accent = styles.getPropertyValue('--accent').trim() || '#3b82f6';
+  const dim = styles.color;
+  const played = player.duration ? player.currentTime / player.duration : 0;
+  const mid = h / 2;
+  if (!audioPeaks)
+  {
+    g.fillStyle = dim;
+    g.fillRect(0, mid - 1, w, 2);
+  }
+  else
+  {
+    for (let x = 0; x < w; x++)
+    {
+      const p = wavePeakAt(Math.floor(x / w * audioPeaks.length), Math.ceil((x + 1) / w * audioPeaks.length));
+      g.fillStyle = x / w < played ? accent : dim;
+      g.fillRect(x, mid + p[0] * mid * 0.95, 1, Math.max(1, (p[1] - p[0]) * mid * 0.95));
+    }
+  }
+  g.fillStyle = accent;
+  g.fillRect(Math.round(played * w) - 1, 0, 2, h);
+}
+
+function animateAudioWave()
+{
+  const player = document.getElementById('audio-player');
+  drawAudioWave();
+  audioWaveFrame = player && !player.paused && !player.ended ? requestAnimationFrame(animateAudioWave) : null;
+}
+
+function cloneVoiceFromPlayer()
+{
+  if (audioUrl) showVoices(audioUrl);
+}
+
+document.addEventListener('DOMContentLoaded', function()
+{
+  const player = document.getElementById('audio-player');
+  const canvas = document.getElementById('audio-wave');
+  if (!player || !canvas) return;
+  player.addEventListener('play', function() { if (!audioWaveFrame) audioWaveFrame = requestAnimationFrame(animateAudioWave); });
+  ['pause', 'seeked', 'ended', 'timeupdate'].forEach(function(type) { player.addEventListener(type, drawAudioWave); });
+  canvas.addEventListener('pointerdown', function(e)
+  {
+    if (!player.duration) return;
+    player.currentTime = Math.max(0, Math.min(1, e.offsetX / canvas.clientWidth)) * player.duration;
+    drawAudioWave();
+  });
+  window.addEventListener('resize', function() { if (audioUrl) drawAudioWave(); });
+});
 
 // ----- 3D (three.js, loaded from the CDN only when a model is first opened) -----
 const THREE_CDN = 'https://cdn.jsdelivr.net/npm/three@0.170.0/';
@@ -5652,11 +6489,12 @@ function saveModelSnapshot()
   }, 'image/png');
 }
 
-// ----- Results of the video / 3D agents -----
-function appendMediaResult(kind, path, timeStr, model)
+// ----- Results of the video / 3D / audio agents -----
+// script: the words of a voice-over, shown under its player (translated ones differ from what was typed)
+function appendMediaResult(kind, path, timeStr, model, script)
 {
   if (!path) return;
-  const msgDiv = appendMessage('ai', (kind === 'video' ? '🎬 ' : '🧊 ') + pathName(path), null, timeStr, model);
+  const msgDiv = appendMessage('ai', (kind === 'video' ? '🎬 ' : kind === 'audio' ? '🔊 ' : '🧊 ') + pathName(path), null, timeStr, model);
   if (!msgDiv) return;
   const content = msgDiv.querySelector('.msg-content');
   if (kind === 'video')
@@ -5669,9 +6507,25 @@ function appendMediaResult(kind, path, timeStr, model)
     video.src = mediaUrlFor(path);
     content.appendChild(video);
   }
+  else if (kind === 'audio')
+  {
+    const audio = document.createElement('audio');
+    audio.className = 'chat-audio';
+    audio.controls = true;
+    audio.preload = 'none';
+    audio.src = mediaUrlFor(path);
+    content.appendChild(audio);
+    if (script)
+    {
+      const words = document.createElement('div');
+      words.className = 'audio-script';
+      words.textContent = script;
+      content.appendChild(words);
+    }
+  }
   const open = document.createElement('button');
   open.className = 'p-btn';
-  open.textContent = kind === 'video' ? 'Open in player' : 'Open in 3D viewer';
+  open.textContent = kind === '3d' ? 'Open in 3D viewer' : 'Open in player';
   open.onclick = function() { openFileInEditor(path); };
   content.appendChild(open);
   scrollToBottomIfWatching(document.getElementById('chat-history'));
@@ -5679,7 +6533,7 @@ function appendMediaResult(kind, path, timeStr, model)
 
 function onMediaDone(data)
 {
-  appendMediaResult(data.kind, data.path, null, data.model);
+  appendMediaResult(data.kind, data.path, null, data.model, data.text);
   refreshTreeExplorer();
   openFileInEditor(data.path);
 }
@@ -5860,6 +6714,710 @@ function mediaParamsFromPane(kind)
     if (last && last.checked && inputs.length > 1) values.end_image = 'Image 2';
   }
   return values;
+}
+
+// ----- The Audio Studio: speech model, voice, language, format -----
+// The settings are kept per browser. The voices live on the speech model's server: the list is asked for when
+// the Audio Studio is chosen or its model changes, and comes back as the options of the voice select
+const AUDIO_SETTINGS_KEY = 'aether.audio';
+let audioVoicesLoaded = false;
+
+function updateAudioControls()
+{
+  const on = !!(currentAgent && currentAgent.audio);
+  const select = document.getElementById('audio-model-select');
+  const box = document.getElementById('audio-ai-controls');
+  if (select) select.classList.toggle('hidden', !on);
+  if (box) box.classList.toggle('hidden', !on);
+  if (on) loadVoiceOptions();
+}
+
+function loadVoiceOptions()
+{
+  const select = document.getElementById('audio-model-select');
+  makeRequest('voices', 'action=options&model=' + encodeURIComponent(select ? select.value : ''), false);
+}
+
+function savedAudioSettings()
+{
+  try { return JSON.parse(localStorage.getItem(AUDIO_SETTINGS_KEY) || '{}'); } catch (e) { return {}; }
+}
+
+// Called by voices.jsp once the voice select is re-rendered: the saved voice is chosen again, or the voice just cloned
+function applyAudioVoice(chosen)
+{
+  const voice = document.getElementById('audio-voice-select');
+  audioVoicesLoaded = true;
+  if (voice) voice.value = chosen || savedAudioSettings().voice || '';
+  // A saved voice that was deleted meanwhile
+  if (voice && voice.selectedIndex < 0) voice.value = '';
+  if (chosen) saveAudioSettings();
+  updateAiOptionsSummary();
+}
+
+// The pane as request fields; an empty field is left out so the default applies
+function audioParamsFromPane()
+{
+  const box = document.getElementById('audio-ai-controls');
+  const values = {};
+  if (box) box.querySelectorAll('[data-param]').forEach(function(el) { if (el.value !== '') values[el.dataset.param] = el.value; });
+  return values;
+}
+
+function saveAudioSettings()
+{
+  const values = audioParamsFromPane();
+  // Until the voice list has arrived the select knows only the default voice: the saved one must survive that
+  if (!audioVoicesLoaded && savedAudioSettings().voice) values.voice = savedAudioSettings().voice;
+  try { localStorage.setItem(AUDIO_SETTINGS_KEY, JSON.stringify(values)); } catch (e) {}
+}
+
+document.addEventListener('DOMContentLoaded', function()
+{
+  const box = document.getElementById('audio-ai-controls');
+  if (!box) return;
+  const saved = savedAudioSettings();
+  // The voice is restored by applyAudioVoice: its options are not there yet
+  box.querySelectorAll('[data-param]').forEach(function(el) { if (el.dataset.param !== 'voice' && saved[el.dataset.param] !== undefined) el.value = saved[el.dataset.param]; });
+  box.addEventListener('change', saveAudioSettings);
+});
+
+// The voice library dialog. The recording offered for a clone: the one given, else the open audio or video
+// file, else the first ticked one
+function showVoices(sample)
+{
+  const select = document.getElementById('audio-model-select');
+  let path = sample;
+  if (!path)
+  {
+    const files = getSelectedContextFiles().filter(function(f) { return isAudioFile(f) || isVideoFile(f); });
+    if (currentFileUrl && (isAudioFile(currentFileUrl) || isVideoFile(currentFileUrl))) files.unshift(currentFileUrl);
+    path = files.length ? files[0] : '';
+  }
+  showDialog('voices', 'model=' + encodeURIComponent(select ? select.value : '') + (path ? '&sample=' + encodeURIComponent(path) : ''));
+}
+
+function deleteVoice(name)
+{
+  const panel = document.getElementById('voices-panel');
+  showConfirm('Delete the voice "' + name + '" from the library? Voice-overs already made keep their sound.', function()
+  {
+    makeRequest('voices', 'action=delete&name=' + encodeURIComponent(name) + '&model=' + encodeURIComponent(panel ? panel.dataset.model : ''), false);
+  }, 'Delete');
+}
+
+// Sent as multipart, so a recording from this device goes along (it is passed on, never stored in the project);
+// the answer re-renders the dialog with the result
+function submitVoiceClone(form)
+{
+  const data = new FormData(form);
+  data.append('ajaxcall', '1');
+  data.append('action', 'clone');
+  const file = form.querySelector('input[type=file]');
+  if (file && (!file.files || !file.files.length)) data.delete('file');
+  const btn = document.getElementById('voice-clone-btn');
+  if (btn)
+  {
+    btn.disabled = true;
+    btn.textContent = 'Cloning…';
+  }
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/voices', true);
+  xhr.onreadystatechange = function()
+  {
+    if (xhr.readyState !== 4) return;
+    if (xhr.status === 200 && xhr.responseXML)
+    {
+      alertContents(xhr);
+      return;
+    }
+    // Inside the dialog: a toast cannot be read behind the dialog's backdrop
+    const panel = document.querySelector('#voices-panel .setup-content');
+    let banner = panel ? panel.querySelector('.provider-msg') : null;
+    if (panel && !banner)
+    {
+      banner = document.createElement('div');
+      panel.insertBefore(banner, panel.children[1] || null);
+    }
+    if (banner)
+    {
+      banner.className = 'provider-msg error';
+      banner.textContent = 'Cloning failed (' + (xhr.status || 'no connection') + '). Nothing was added.';
+      banner.scrollIntoView({ block: 'nearest' });
+    }
+    else showNotification('Cloning failed (' + xhr.status + ')');
+    if (btn)
+    {
+      btn.disabled = false;
+      btn.textContent = 'Clone voice';
+    }
+  };
+  xhr.send(data);
+  return false;
+}
+
+// =====================================================================================================
+// Markdown viewer and the media of a document
+// =====================================================================================================
+// Standard syntax only. marked (CommonMark plus GitHub's tables and task lists) turns the text into HTML, and the HTML
+// people write in Markdown, which CommonMark passes through, is honoured: <img width="300">, <video>, <audio>. An image
+// link to a video or a sound, ![a](clip.mp4), plays as well, as it does on GitLab and in pandoc. Relative paths start at
+// the document's folder and are served by the same /image/ and /media/ commands as the viewers, on every provider.
+const MD_VIEW_KEY = 'aether.markdownView';
+const MD_FOLDER_KEY = 'aether.docMediaFolder';
+const MD_UPLOAD_MAX_BYTES = 100 * 1024 * 1024;
+// A document can come from anywhere and this page holds the user's session: whatever is not listed here never reaches
+// the page. The rest is unwrapped, so its text stays; these go with their content
+const MD_DROPPED_TAGS = new Set(['script', 'style', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'svg', 'math', 'template', 'link', 'meta', 'base', 'title', 'noscript', 'noembed', 'noframes', 'textarea', 'select', 'button']);
+const MD_ALLOWED_TAGS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'br', 'hr', 'blockquote', 'pre', 'code', 'em', 'strong', 'b', 'i', 'u', 's', 'del', 'ins', 'mark', 'small', 'sub', 'sup', 'kbd', 'samp', 'var', 'abbr', 'cite', 'q', 'dfn', 'span', 'div', 'center', 'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption', 'colgroup', 'col', 'a', 'img', 'video', 'audio', 'source', 'figure', 'figcaption', 'details', 'summary', 'input', 'ruby', 'rt', 'rp']);
+const MD_GLOBAL_ATTRS = new Set(['title', 'lang', 'dir', 'align']);
+const MD_TAG_ATTRS = { a: ['href'], img: ['src', 'alt', 'width', 'height'], video: ['src', 'poster', 'loop', 'muted', 'width', 'height'], audio: ['src', 'loop', 'muted'], source: ['src', 'type'], td: ['colspan', 'rowspan'], th: ['colspan', 'rowspan', 'scope'], ol: ['start', 'reversed', 'type'], li: ['value'], details: ['open'], col: ['span'], colgroup: ['span'], input: ['type', 'checked', 'disabled'] };
+
+let markdownRendered = null;     // the document and text on screen, so nothing is rendered twice
+let markdownRenderTimer = null;
+let editorDocUrl = null;         // the document the editor holds: the previous one until the new one has arrived
+
+function markdownViewPreferred()
+{
+  try { return localStorage.getItem(MD_VIEW_KEY) === 'view'; } catch (e) { return false; }
+}
+
+function toggleMarkdownView()
+{
+  if (pendingEditReview)
+  {
+    showNotification('Finish the review of the AI\'s change first');
+    return;
+  }
+  const box = document.getElementById('markdown-container');
+  const toViewer = !!box && box.classList.contains('hidden');
+  try { localStorage.setItem(MD_VIEW_KEY, toViewer ? 'view' : 'edit'); } catch (e) {}
+  showView(toViewer ? 'markdown' : 'editor');
+}
+
+// The header offers View or Edit for a document, and adding media only while its text is on screen
+function updateMarkdownTools(view)
+{
+  const isDoc = (view === 'editor' || view === 'markdown') && isMarkdownFile(currentFileUrl);
+  const toggle = document.getElementById('md-toggle-btn');
+  const add = document.getElementById('md-add-btn');
+  const label = document.getElementById('edit-label');
+  if (toggle)
+  {
+    toggle.classList.toggle('hidden', !isDoc);
+    toggle.textContent = view === 'markdown' ? 'Edit' : 'View';
+  }
+  if (add) add.classList.toggle('hidden', !isDoc || view !== 'editor');
+  if (label) label.classList.toggle('hidden', isDoc);
+}
+
+function showMarkdownView()
+{
+  initEditor();
+  // The phone's keyboard must not stay up for a text field that is now hidden
+  const active = document.activeElement;
+  const editorCont = document.getElementById('editor-container');
+  if (active && editorCont && editorCont.contains(active)) active.blur();
+  renderMarkdownView();
+}
+
+function pauseMarkdownMedia()
+{
+  document.querySelectorAll('#markdown-view video, #markdown-view audio').forEach(function(m) { if (!m.paused) m.pause(); });
+}
+
+// The viewer follows the text: typing, the AI's edits and a reloaded file all pass through the editor
+function scheduleMarkdownRender()
+{
+  const box = document.getElementById('markdown-container');
+  if (!box || box.classList.contains('hidden')) return;
+  if (markdownRenderTimer) clearTimeout(markdownRenderTimer);
+  markdownRenderTimer = setTimeout(function()
+  {
+    markdownRenderTimer = null;
+    renderMarkdownView();
+  }, 400);
+}
+
+function renderMarkdownView()
+{
+  const box = document.getElementById('markdown-container');
+  const view = document.getElementById('markdown-view');
+  if (!box || !view || !editor || box.classList.contains('hidden')) return;
+  if (currentFileUrl !== editorDocUrl)
+  {
+    view.textContent = '';
+    markdownRendered = null;
+    return;
+  }
+  const text = editor.getValue();
+  const signature = currentFileUrl + '\n' + text;
+  if (signature === markdownRendered) return;
+  const sameDoc = markdownRendered !== null && markdownRendered.indexOf(currentFileUrl + '\n') === 0;
+  markdownRendered = signature;
+  // What is on screen stays when the text around it changes. These files are served without a browser cache, so each
+  // picture would load again and make the page jump, and a playing clip would stop
+  const onScreen = new Map();
+  view.querySelectorAll('img, video, audio').forEach(function(el)
+  {
+    const key = markdownMediaKey(el);
+    if (!onScreen.has(key)) onScreen.set(key, []);
+    onScreen.get(key).push(el);
+  });
+  view.textContent = '';
+
+  let html = null;
+  if (window.marked) try { html = window.marked.parse(text, { gfm: true, breaks: false }); } catch (e) { console.log('Markdown not rendered:', e); }
+  if (html === null)
+  {
+    const note = document.createElement('div');
+    note.className = 'md-missing';
+    note.textContent = '⚠ The Markdown library could not be loaded, so this is the plain text.';
+    const pre = document.createElement('pre');
+    pre.textContent = text;
+    view.appendChild(note);
+    view.appendChild(pre);
+    return;
+  }
+  // Parsed in a document of its own, where nothing runs or loads, and moved over node by node: never parsed again
+  const body = new DOMParser().parseFromString(html, 'text/html').body;
+  sanitizeMarkdownNode(body);
+  prepareMarkdownDocument(body);
+  // A placeholder for now: an element that enters this other document even briefly starts loading all over again
+  const kept = [];
+  body.querySelectorAll('img, video, audio').forEach(function(el)
+  {
+    const same = onScreen.get(markdownMediaKey(el));
+    if (!same || !same.length) return;
+    const slot = body.ownerDocument.createElement('span');
+    el.parentNode.replaceChild(slot, el);
+    kept.push([slot, same.shift()]);
+  });
+  while (body.firstChild) view.appendChild(body.firstChild);
+  kept.forEach(function(pair) { pair[0].parentNode.replaceChild(pair[1], pair[0]); });
+  if (!sameDoc) box.scrollTop = 0;
+}
+
+function markdownMediaKey(el)
+{
+  return el.localName + ' ' + Array.from(el.attributes).map(function(a) { return a.name + '=' + a.value; }).join(' ');
+}
+
+function sanitizeMarkdownNode(parent)
+{
+  Array.from(parent.childNodes).forEach(function(node)
+  {
+    if (node.nodeType === 3) return;
+    const tag = node.nodeType === 1 && node.namespaceURI === 'http://www.w3.org/1999/xhtml' ? node.localName : null;
+    const checkbox = tag === 'input' && (node.getAttribute('type') || '').toLowerCase() === 'checkbox';
+    if (tag === null || MD_DROPPED_TAGS.has(tag) || (tag === 'input' && !checkbox))
+    {
+      parent.removeChild(node);
+      return;
+    }
+    sanitizeMarkdownNode(node);
+    if (!MD_ALLOWED_TAGS.has(tag))
+    {
+      while (node.firstChild) parent.insertBefore(node.firstChild, node);
+      parent.removeChild(node);
+      return;
+    }
+    const own = MD_TAG_ATTRS[tag] || [];
+    Array.from(node.attributes).forEach(function(attr)
+    {
+      if (!MD_GLOBAL_ATTRS.has(attr.name) && own.indexOf(attr.name) < 0) node.removeAttribute(attr.name);
+    });
+    if (checkbox) node.setAttribute('disabled', '');
+  });
+}
+
+// The scheme of a URL as a browser reads it, which ignores control characters and spaces inside it
+function markdownUrlScheme(url)
+{
+  const m = /^([a-z][a-z0-9+.-]*):/i.exec(url.replace(/[\u0000-\u0020\u007f-\u009f]/g, ''));
+  return m ? m[1].toLowerCase() : null;
+}
+
+// A document's link as a project path, or null when it leaves the project or only points inside the document. It starts
+// at the document's folder and goes down into sub folders by name, which every provider resolves, Google Drive below
+// a folder's id too. ".." goes up where the path has a named parent; a leading slash means the project's root
+function markdownProjectPath(url)
+{
+  const target = url.trim().replace(/\\/g, '/');
+  if (!target || target.charAt(0) === '#' || target.indexOf('//') === 0 || markdownUrlScheme(target)) return null;
+  let decoded = target.split(/[?#]/)[0];
+  try { decoded = decodeURIComponent(decoded); } catch (e) {}
+  const fromRoot = target.charAt(0) === '/' && window.workingDir && currentFileUrl.indexOf(window.workingDir + '/') === 0;
+  const parts = (fromRoot ? window.workingDir : pathDir(currentFileUrl)).split('/');
+  decoded.split('/').forEach(function(name)
+  {
+    if (name === '..')
+    {
+      if (parts.length > 1) parts.pop();
+    }
+    else if (name !== '' && name !== '.') parts.push(name);
+  });
+  return parts.join('/');
+}
+
+// A full address may only lead away from Aether. On Aether's own host the browser sends the login along, so a
+// document could run a command (delete, log out) by naming its address as a picture
+function markdownIsForeignUrl(url)
+{
+  try
+  {
+    return new URL(url.trim(), window.location.href).hostname !== window.location.hostname;
+  }
+  catch (e)
+  {
+    return false;
+  }
+}
+
+function markdownMediaUrl(src, tag)
+{
+  const path = markdownProjectPath(src);
+  if (path) return tag === 'img' ? imageUrlFor(path) : mediaUrlFor(path);
+  const scheme = markdownUrlScheme(src);
+  if (scheme === 'http' || scheme === 'https' || (!scheme && src.trim().replace(/\\/g, '/').indexOf('//') === 0)) return markdownIsForeignUrl(src) ? src : null;
+  return tag === 'img' && /^data:image\//i.test(src.trim()) ? src : null;
+}
+
+function markdownMediaFailed(el)
+{
+  const media = el.localName === 'source' ? el.parentNode : el;
+  if (!media || !media.parentNode) return;
+  const note = el.ownerDocument.createElement('div');
+  note.className = 'md-missing';
+  note.textContent = '⚠ Could not load ' + (el.getAttribute('data-md-src') || '');
+  media.parentNode.replaceChild(note, media);
+}
+
+function markdownIsOnlyMedia(node)
+{
+  if (node.nodeType === 3) return !node.textContent.trim();
+  if (node.nodeType !== 1) return true;
+  if (['img', 'video', 'audio', 'br', 'figcaption'].indexOf(node.localName) >= 0) return true;
+  return node.localName === 'a' && Array.from(node.childNodes).every(markdownIsOnlyMedia);
+}
+
+// A picture on a line of its own fills the column. One inside a sentence (a badge, say) keeps its size, and so does
+// anything with a size written in the document: that is how Markdown sets one
+function markdownTakesFullWidth(el)
+{
+  if (el.localName === 'audio') return true;
+  if (el.hasAttribute('width') || el.hasAttribute('height')) return false;
+  if (el.localName === 'video') return true;
+  const box = el.parentNode.localName === 'a' ? el.parentNode.parentNode : el.parentNode;
+  if (['p', 'div', 'center', 'figure', 'body'].indexOf(box.localName) < 0) return false;
+  return Array.from(box.childNodes).every(markdownIsOnlyMedia);
+}
+
+function markdownSlug(text)
+{
+  return text.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
+}
+
+function prepareMarkdownDocument(root)
+{
+  Array.from(root.querySelectorAll('img')).forEach(function(img)
+  {
+    const src = img.getAttribute('src') || '';
+    const clean = src.split(/[?#]/)[0];
+    const tag = isVideoFile(clean) ? 'video' : isAudioFile(clean) ? 'audio' : null;
+    if (!tag) return;
+    const player = root.ownerDocument.createElement(tag);
+    player.setAttribute('src', src);
+    const label = img.getAttribute('title') || img.getAttribute('alt');
+    if (label) player.setAttribute('title', label);
+    img.parentNode.replaceChild(player, img);
+  });
+
+  Array.from(root.querySelectorAll('img, video, audio, source')).forEach(function(el)
+  {
+    const tag = el.localName;
+    if (tag === 'source' && ['video', 'audio'].indexOf(el.parentNode.localName) < 0)
+    {
+      el.parentNode.removeChild(el);
+      return;
+    }
+    if (tag === 'video' || tag === 'audio')
+    {
+      el.setAttribute('controls', '');
+      el.setAttribute('preload', 'metadata');
+    }
+    if (tag === 'video') el.setAttribute('playsinline', '');
+    const src = el.getAttribute('src');
+    if (src === null) return;
+    const url = markdownMediaUrl(src, tag);
+    el.setAttribute('data-md-src', src);
+    if (url) el.setAttribute('src', url);
+    else markdownMediaFailed(el);
+  });
+
+  Array.from(root.querySelectorAll('video[poster]')).forEach(function(video)
+  {
+    const url = markdownMediaUrl(video.getAttribute('poster'), 'img');
+    if (url) video.setAttribute('poster', url);
+    else video.removeAttribute('poster');
+  });
+
+  Array.from(root.querySelectorAll('img, video, audio')).forEach(function(el)
+  {
+    if (markdownTakesFullWidth(el)) el.classList.add('md-media');
+    if (el.localName === 'img') el.setAttribute('loading', 'lazy');
+  });
+
+  Array.from(root.querySelectorAll('a[href]')).forEach(function(a)
+  {
+    const href = a.getAttribute('href');
+    const path = markdownProjectPath(href);
+    if (path)
+    {
+      // Opens inside the app on a click; the real address is for "open in a new tab"
+      a.setAttribute('data-md-file', path);
+      a.setAttribute('href', '/read/' + encodePath(path));
+      return;
+    }
+    if (href.trim().charAt(0) === '#') return;
+    const scheme = markdownUrlScheme(href);
+    if (scheme === null ? href.trim().indexOf('//') !== 0 : ['http', 'https', 'mailto', 'tel'].indexOf(scheme) < 0)
+    {
+      a.removeAttribute('href');
+      return;
+    }
+    a.setAttribute('target', '_blank');
+    a.setAttribute('rel', 'noopener noreferrer');
+  });
+
+  // Links like [Chapter 2](#chapter-2). An attribute, not an id: a document must not be able to shadow an id of the app
+  const used = new Map();
+  Array.from(root.querySelectorAll('h1, h2, h3, h4, h5, h6')).forEach(function(h)
+  {
+    const slug = markdownSlug(h.textContent);
+    const n = used.get(slug) || 0;
+    used.set(slug, n + 1);
+    h.setAttribute('data-anchor', n ? slug + '-' + n : slug);
+  });
+}
+
+function scrollMarkdownTo(fragment)
+{
+  let slug = fragment;
+  try { slug = decodeURIComponent(fragment); } catch (e) {}
+  slug = slug.toLowerCase();
+  const target = Array.from(document.querySelectorAll('#markdown-view [data-anchor]')).find(function(h) { return h.getAttribute('data-anchor') === slug; });
+  if (!target) return;
+  // The viewer's own scroll only: scrollIntoView would also move #workspace, which then hides the header for good
+  const box = document.getElementById('markdown-container');
+  const align = function() { box.scrollTop += target.getBoundingClientRect().top - box.getBoundingClientRect().top; };
+  align();
+  // The pictures above it load only now that they come into view, and push it down: once more when they have
+  setTimeout(align, 700);
+}
+
+function openMarkdownLink(path)
+{
+  if (!isSupportedFile(path))
+  {
+    showNotification('File type unsupported: ' + pathName(path));
+    return;
+  }
+  const open = function() { openFileInEditor(path); };
+  // A change still waiting for its autosave belongs to this document, not to the one being opened
+  if (saveTimeout)
+  {
+    clearTimeout(saveTimeout);
+    saveTimeout = null;
+    autoSave(open);
+  }
+  else open();
+}
+
+document.addEventListener('DOMContentLoaded', function()
+{
+  const view = document.getElementById('markdown-view');
+  if (!view) return;
+  // Load errors do not bubble: caught on the way down. Only the last <source> of a player means nothing could play
+  view.addEventListener('error', function(e)
+  {
+    const el = e.target;
+    if (!el || !el.getAttribute || !el.hasAttribute('data-md-src')) return;
+    if (el.localName === 'source' && el.nextElementSibling) return;
+    markdownMediaFailed(el);
+  }, true);
+  view.addEventListener('click', function(e)
+  {
+    const link = e.target.closest ? e.target.closest('a[href]') : null;
+    if (!link) return;
+    const file = link.getAttribute('data-md-file');
+    if (file)
+    {
+      e.preventDefault();
+      openMarkdownLink(file);
+    }
+    else if (link.getAttribute('href').trim().charAt(0) === '#')
+    {
+      e.preventDefault();
+      scrollMarkdownTo(link.getAttribute('href').trim().substring(1));
+    }
+  });
+});
+
+// ----- Adding media to a document -----
+function showDocMedia()
+{
+  if (!currentFileUrl || !isMarkdownFile(currentFileUrl)) return;
+  if (pendingEditReview)
+  {
+    showNotification('Finish the review of the AI\'s change first');
+    return;
+  }
+  showDialog('docmedia/' + encodePath(currentFileUrl), '');
+}
+
+// Called by docmedia.jsp when the dialog has been rendered
+function initDocMediaDialog()
+{
+  const folder = document.getElementById('doc-media-folder');
+  try { if (folder) folder.value = localStorage.getItem(MD_FOLDER_KEY) || ''; } catch (e) {}
+}
+
+function showDocMediaProblem(text)
+{
+  const msg = document.getElementById('doc-media-msg');
+  if (!msg) return;
+  msg.textContent = text;
+  msg.classList.remove('hidden');
+  // It sits at the top of the dialog, which may have been scrolled down to the picture grid
+  for (let el = msg.parentElement; el && el.tagName !== 'BODY'; el = el.parentElement) el.scrollTop = 0;
+}
+
+// Only what a link cannot hold as it is gets encoded: names in any alphabet stay readable in the text
+function markdownPathSegment(segment)
+{
+  return segment.replace(/[\s%&()<>\[\]#?"\\]/g, function(c)
+  {
+    if (c === '(') return '%28';
+    if (c === ')') return '%29';
+    return encodeURIComponent(c);
+  });
+}
+
+// What goes into the text is standard and reads the same in any other tool: a Markdown image, or an HTML5 player,
+// which CommonMark allows as it is
+function docMediaMarkup(rel, kind, description)
+{
+  const path = rel.split('/').map(markdownPathSegment).join('/');
+  if (kind === 'image')
+  {
+    const stem = pathName(rel).replace(/\.[^.]*$/, '').replace(/[-_]+/g, ' ');
+    return '![' + (description || stem).replace(/([\\\[\]])/g, '\\$1') + '](' + path + ')';
+  }
+  const title = description ? ' title="' + description.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;') + '"' : '';
+  return '<' + kind + ' src="' + path + '" controls' + title + '></' + kind + '>';
+}
+
+// At the cursor, as a paragraph of its own: inside a sentence a picture would keep its small inline form.
+// One blank line on each side, whatever was there already, and the cursor ends up on the blank line below it
+function insertMarkdownBlock(text)
+{
+  if (!editor) return;
+  const cursor = editor.getCursor();
+  const line = editor.getLine(cursor.line) || '';
+  const before = line.substring(0, cursor.ch);
+  const after = line.substring(cursor.ch);
+  const hasNext = cursor.line < editor.lineCount() - 1;
+  const nextBlank = hasNext && !editor.getLine(cursor.line + 1).trim();
+  let prefix = '';
+  if (before.trim()) prefix = '\n\n';
+  else if (cursor.line > 0 && editor.getLine(cursor.line - 1).trim()) prefix = '\n';
+  let suffix = '\n\n';
+  if (!after.trim() && hasNext) suffix = nextBlank ? '' : '\n';
+  editor.replaceRange(prefix + text + suffix, cursor);
+  if (!after.trim() && nextBlank) editor.setCursor(editor.getCursor().line + 1, 0);
+  editor.scrollIntoView(editor.getCursor());
+}
+
+function finishDocMedia()
+{
+  const dialog = document.getElementById('dialog');
+  if (dialog && dialog.open) dialog.close();
+  // On a phone the keyboard would cover what was just added
+  if (editor && window.innerWidth > 768) editor.focus();
+}
+
+function pickDocMedia(el)
+{
+  const alt = document.getElementById('doc-media-alt');
+  insertMarkdownBlock(docMediaMarkup(el.dataset.rel, el.dataset.kind, alt ? alt.value.trim() : ''));
+  finishDocMedia();
+}
+
+function submitDocMedia()
+{
+  const picker = document.getElementById('doc-media-file');
+  const folder = document.getElementById('doc-media-folder');
+  const btn = document.getElementById('doc-media-upload-btn');
+  const files = picker && picker.files ? Array.from(picker.files) : [];
+  if (!files.length)
+  {
+    showDocMediaProblem('Choose a file first.');
+    return false;
+  }
+  const total = files.reduce(function(sum, f) { return sum + f.size; }, 0);
+  if (total > MD_UPLOAD_MAX_BYTES)
+  {
+    showDocMediaProblem('That is ' + Math.round(total / 1048576) + ' MB: one upload can be ' + (MD_UPLOAD_MAX_BYTES / 1048576) + ' MB at most.');
+    return false;
+  }
+  const data = new FormData();
+  data.append('ajaxcall', '1');
+  data.append('action', 'upload');
+  data.append('folder', folder ? folder.value : '');
+  files.forEach(function(f) { data.append('file', f, f.name); });
+  try { if (folder) localStorage.setItem(MD_FOLDER_KEY, folder.value.trim()); } catch (e) {}
+  if (btn) btn.disabled = true;
+
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/docmedia/' + encodePath(currentFileUrl), true);
+  xhr.upload.onprogress = function(e)
+  {
+    if (btn && e.lengthComputable) btn.textContent = 'Uploading ' + Math.round(e.loaded / e.total * 100) + '%';
+  };
+  xhr.onreadystatechange = function()
+  {
+    if (xhr.readyState !== 4) return;
+    if (xhr.status === 200 && xhr.responseXML)
+    {
+      alertContents(xhr);
+      return;
+    }
+    resetDocMediaButton();
+    showDocMediaProblem('The upload failed' + (xhr.status ? ' (' + xhr.status + ')' : '') + '.');
+  };
+  xhr.send(data);
+  return false;
+}
+
+function resetDocMediaButton()
+{
+  const btn = document.getElementById('doc-media-upload-btn');
+  if (!btn) return;
+  btn.disabled = false;
+  btn.textContent = 'Upload and add';
+}
+
+// Called by docmedia.jsp with what was saved and, when some files were refused, why
+function onDocMediaSaved(saved, problem)
+{
+  const alt = document.getElementById('doc-media-alt');
+  const description = alt ? alt.value.trim() : '';
+  saved.forEach(function(item) { insertMarkdownBlock(docMediaMarkup(item.rel, item.kind, description)); });
+  if (saved.length) refreshTreeExplorer();
+  resetDocMediaButton();
+  if (problem) showDocMediaProblem(problem);
+  else finishDocMedia();
 }
 
 // ----- Mobile: the visible height -----

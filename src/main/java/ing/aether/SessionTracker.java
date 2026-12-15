@@ -1,7 +1,5 @@
 package ing.aether;
 
-import jakarta.servlet.annotation.WebListener;
-
 import java.io.*;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
@@ -13,13 +11,13 @@ import java.util.concurrent.ConcurrentHashMap;
 import javax.crypto.*;
 import javax.crypto.spec.*;
 
-import org.eclipse.jetty.util.ajax.JSON;
+import ing.aether.tools.JSON;
 
-import jakarta.servlet.*;
-import jakarta.servlet.http.*;
+import ing.aether.web.WebSession;
 
-@WebListener
-public class SessionTracker implements HttpSessionListener,ServletContextListener
+// The users behind the sessions: who has how many sessions open, their cached data and storage providers, and the
+// encrypted .vibed files that keep their tokens. SessionStore tells it when a session starts and ends
+public class SessionTracker
 {
   private static final String PropEncryption="KeySet";
   private static final String PROP_MASTER_KEY_HEX="KeyID";
@@ -34,10 +32,14 @@ public class SessionTracker implements HttpSessionListener,ServletContextListene
   
   public static final String KEY_ACCESS_TOKEN = "accessToken";
   public static final String KEY_REFRESH_TOKEN = "refreshToken";
+  // Access tokens of the user's MCP servers, by server name: tokens too, so kept in the same encrypted file
+  public static final String KEY_MCP_TOKENS = "mcpTokens";
+  // Refresh tokens of the user's connected Dropbox accounts, by provider name
+  public static final String KEY_DROPBOX_TOKENS = "dropboxTokens";
   public static final String KEY_PROVIDERS = "providers";
   
 
-  private static final ConcurrentHashMap<String,HttpSession> sessionMap=new ConcurrentHashMap<>();
+  private static final ConcurrentHashMap<String,WebSession> sessionMap=new ConcurrentHashMap<>();
   private static final ConcurrentHashMap<String, Map<String, Object>> jsonMap=new ConcurrentHashMap<>();
   private static final ConcurrentHashMap<String, Integer> issSubIdSessions = new ConcurrentHashMap<>();
   // Session ids already counted into issSubIdSessions; sessions are created before login, so counting must happen on first sight of the account id
@@ -48,23 +50,19 @@ public class SessionTracker implements HttpSessionListener,ServletContextListene
   private static String serverSecretSaltForFilenames;
 
 
-  @Override
-  public void sessionCreated(HttpSessionEvent event)
+  public static void sessionCreated(WebSession session)
   {
-    HttpSession session=event.getSession();
     sessionMap.put(session.getId(),session);
-    System.out.println("Session Created: "+session.getId());
+    System.out.println("Session Created: "+session.getId().substring(0,8)+"…");
   }
 
-  @Override
-  public void sessionDestroyed(HttpSessionEvent event)
+  public static void sessionDestroyed(WebSession sessionBeingDestroyed)
   {
-    HttpSession sessionBeingDestroyed=event.getSession();
     String sessionId=sessionBeingDestroyed.getId();
     sessionMap.remove(sessionId);
 
     if (!countedSessions.remove(sessionId))return;
-    String issSubId=(String)sessionBeingDestroyed.getAttribute(Portal.SessionAccountID);
+    String issSubId=(String)sessionBeingDestroyed.getAttribute(Aether.SessionAccountID);
     if (issSubId==null)return;
     issSubIdSessions.compute(issSubId,(key,count) ->
     {
@@ -77,7 +75,7 @@ public class SessionTracker implements HttpSessionListener,ServletContextListene
     });
   }
   
-  public static void sessionCheck(HttpSession session)
+  public static void sessionCheck(WebSession session)
   {
     if (session == null) return;
     try { session.setMaxInactiveInterval(session.getMaxInactiveInterval()); } catch (Exception e) { return; }
@@ -86,9 +84,9 @@ public class SessionTracker implements HttpSessionListener,ServletContextListene
     if (!sessionMap.containsKey(sessionId))
     {
       sessionMap.put(sessionId, session);
-      System.out.println("Session Tracked: " + sessionId);
+      System.out.println("Session Tracked: " + sessionId.substring(0, Math.min(8, sessionId.length())) + "…");
     }
-    String issSubId = (String) session.getAttribute(Portal.SessionAccountID);
+    String issSubId = (String) session.getAttribute(Aether.SessionAccountID);
     if (issSubId == null) return;
     if (countedSessions.add(sessionId)) issSubIdSessions.merge(issSubId, 1, Integer::sum);
 
@@ -98,16 +96,16 @@ public class SessionTracker implements HttpSessionListener,ServletContextListene
     String refreshToken = (String) userData.get(KEY_REFRESH_TOKEN);
     if (refreshToken != null)
     {
-      String email = (String) session.getAttribute(Portal.SessionEmail);
+      String email = (String) session.getAttribute(Aether.SessionEmail);
       if (email != null) registerGoogleProvider(issSubId, email, refreshToken);
     }
     // User settings live in the user's own Drive (aether.ing.setting.json); load them and register their providers
-    ing.aether.data.UserSettings.ensureLoaded(issSubId, (String) session.getAttribute(Portal.SessionEmail));
+    ing.aether.data.UserSettings.ensureLoaded(issSubId, (String) session.getAttribute(Aether.SessionEmail));
   }
 
   public static boolean registerGoogleProvider(String issSubId, String email, String refreshToken)
   {
-    Object[] auths = Portal.getProperties("Authentication");
+    Object[] auths = Aether.getProperties("Authentication");
     String clientId = null;
     String clientSecret = null;
     if (auths != null) for (Object obj : auths)
@@ -210,9 +208,9 @@ public class SessionTracker implements HttpSessionListener,ServletContextListene
     return issSubId != null ? jsonMap.get(issSubId) : null;
   }
 
-  public static HttpSession getSessionById(String sessionId)
+  public static WebSession getSessionById(String sessionId)
   {
-    HttpSession s=sessionMap.get(sessionId);
+    WebSession s=sessionMap.get(sessionId);
     if (s!=null)return s;
     // Agent runs carry their own detached session whose id is the run id (see RunSession)
     return ing.aether.tools.ai.run.RunManager.getRunSession(sessionId);
@@ -241,23 +239,23 @@ public class SessionTracker implements HttpSessionListener,ServletContextListene
   }
 
   // Every live browser session of one account (desktop, phone, ...)
-  public static List<HttpSession> sessionsOf(String issSubId)
+  public static List<WebSession> sessionsOf(String issSubId)
   {
-    List<HttpSession> result=new ArrayList<>();
+    List<WebSession> result=new ArrayList<>();
     if (issSubId==null)return result;
-    for (HttpSession s:sessionMap.values())
+    for (WebSession s:sessionMap.values())
     {
       try
       {
-        if (issSubId.equals(s.getAttribute(Portal.SessionAccountID)))result.add(s);
+        if (issSubId.equals(s.getAttribute(Aether.SessionAccountID)))result.add(s);
       }catch (IllegalStateException e){} // invalidated between listing and reading
     }
     return result;
   }
   
-  public static Map<String, Object> getSessionData(HttpSession session)
+  public static Map<String, Object> getSessionData(WebSession session)
   {
-    String issSubId=(String) session.getAttribute(Portal.SessionAccountID);
+    String issSubId=(String) session.getAttribute(Aether.SessionAccountID);
     if (issSubId==null)return new HashMap<>();
     
     Map<String, Object> data=jsonMap.get(issSubId);
@@ -267,9 +265,9 @@ public class SessionTracker implements HttpSessionListener,ServletContextListene
     return data;
   }
   
-  public static void setSessionData(HttpSession session,Map<String, Object> data)
+  public static void setSessionData(WebSession session,Map<String, Object> data)
   {
-    String issSubId=(String) session.getAttribute(Portal.SessionAccountID);
+    String issSubId=(String) session.getAttribute(Aether.SessionAccountID);
     if (issSubId==null)return;
     jsonMap.put(issSubId,data);
   }
@@ -288,13 +286,10 @@ public class SessionTracker implements HttpSessionListener,ServletContextListene
     return sessionMap.size();
   }
   
-  @Override
-  public void contextInitialized(ServletContextEvent sce)
+  public static void init()
   {
-    System.setProperty("org.eclipse.jetty.server.Request.maxFormContentSize", "50000000");
-    sce.getServletContext().setAttribute("org.eclipse.jetty.server.Request.maxFormContentSize", 50000000);
-    Portal.reloadProperty();
-    Map<String, Object> encryption=Portal.getProperty(PropEncryption);
+    Aether.reloadProperty();
+    Map<String, Object> encryption=Aether.getProperty(PropEncryption);
     if (encryption == null)encryption = new HashMap<>();
 
     String masterKeyHex = (String)encryption.get(PROP_MASTER_KEY_HEX);
@@ -318,7 +313,7 @@ public class SessionTracker implements HttpSessionListener,ServletContextListene
       encryption.put(PROP_FILENAME_SALT, filenameSalt);
       saveProp=true;
     }
-    if (saveProp)Portal.setProperty(PropEncryption,encryption);
+    if (saveProp)Aether.setProperty(PropEncryption,encryption);
 
 
     try
@@ -338,12 +333,12 @@ public class SessionTracker implements HttpSessionListener,ServletContextListene
   }
     
     
-   @Override
-  public void contextDestroyed(ServletContextEvent sce)
+   public static void shutdown()
   {
     System.out.println("Application stopped. Cleaning up.");
     // Park live agent runs first: they flush their logs and release their user pins
     ing.aether.tools.ai.run.RunManager.shutdown();
+    ing.aether.data.TreeWatcher.shutdown();
     for (Map.Entry<String,Map<String, Object>> entry:jsonMap.entrySet())
     {
       String issSubId=entry.getKey();
@@ -406,6 +401,8 @@ public class SessionTracker implements HttpSessionListener,ServletContextListene
      Map<String, Object> persistentData = new HashMap<>();
      if (jsonObject.containsKey(KEY_ACCESS_TOKEN)) persistentData.put(KEY_ACCESS_TOKEN, jsonObject.get(KEY_ACCESS_TOKEN));
      if (jsonObject.containsKey(KEY_REFRESH_TOKEN)) persistentData.put(KEY_REFRESH_TOKEN, jsonObject.get(KEY_REFRESH_TOKEN));
+     if (jsonObject.get(KEY_MCP_TOKENS) instanceof Map && !((Map<?, ?>) jsonObject.get(KEY_MCP_TOKENS)).isEmpty()) persistentData.put(KEY_MCP_TOKENS, jsonObject.get(KEY_MCP_TOKENS));
+     if (jsonObject.get(KEY_DROPBOX_TOKENS) instanceof Map && !((Map<?, ?>) jsonObject.get(KEY_DROPBOX_TOKENS)).isEmpty()) persistentData.put(KEY_DROPBOX_TOKENS, jsonObject.get(KEY_DROPBOX_TOKENS));
      
      String plainTextJson=json.toJSON(persistentData); 
      

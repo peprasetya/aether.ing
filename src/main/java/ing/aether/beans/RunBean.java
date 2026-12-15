@@ -3,7 +3,7 @@ package ing.aether.beans;
 import java.util.Map;
 
 import ing.aether.CommandRegister;
-import ing.aether.Portal;
+import ing.aether.Aether;
 import ing.aether.tools.ai.run.AgentRun;
 import ing.aether.tools.ai.run.RunManager;
 
@@ -22,7 +22,7 @@ public class RunBean extends BeanObject
   protected void processData()
   {
     if (session == null) return;
-    String issSubId = (String) session.getAttribute(Portal.SessionAccountID);
+    String issSubId = (String) session.getAttribute(Aether.SessionAccountID);
     String id = path.getLibrary();
     if (issSubId == null || id == null) return;
     AgentRun run = RunManager.getOwned(id, issSubId);

@@ -4,7 +4,7 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 
-import org.eclipse.jetty.util.ajax.JSON;
+import ing.aether.tools.JSON;
 
 import com.jcraft.jsch.*;
 
@@ -153,6 +153,7 @@ public class UserSettings
 
     List<Map<String, Object>> providers = providerList(settings);
     String name = str(cfg.get("name"));
+    for (Map<String, Object> p : providers) if (name.equals(str(p.get("name"))) && "dropbox".equals(str(p.get("type")))) throw new Exception("You already have a Dropbox named \"" + name + "\"; choose another name.");
     providers.removeIf(p -> name.equals(str(p.get("name"))));
     providers.add(cfg);
     save(issSubId);
@@ -166,9 +167,106 @@ public class UserSettings
     Map<String, Object> settings = getSettings(issSubId);
     if (settings == null) throw new Exception("User settings not loaded");
     List<Map<String, Object>> providers = providerList(settings);
-    if (!providers.removeIf(p -> name.equals(str(p.get("name"))))) throw new Exception("Provider not found: " + name);
+    Map<String, Object> found = null;
+    for (Map<String, Object> p : providers) if (name.equals(str(p.get("name")))) found = p;
+    if (found == null) throw new Exception("Provider not found: " + name);
+    providers.remove(found);
     save(issSubId);
-    SessionTracker.unregisterProvider(issSubId, providerKey(name));
+    SessionTracker.unregisterProvider(issSubId, providerKey(found));
+    if ("dropbox".equals(str(found.get("type")))) setToken(issSubId, SessionTracker.KEY_DROPBOX_TOKENS, name, null);
+  }
+
+  // ---------- MCP servers ({name, url, trusted}); a server's access token is not here but in the .vibed file ----------
+
+  @SuppressWarnings("unchecked")
+  public static List<Map<String, Object>> getMcpServers(String issSubId)
+  {
+    Map<String, Object> settings = getSettings(issSubId);
+    List<Map<String, Object>> out = new ArrayList<>();
+    if (settings == null) return out;
+    Object servers = settings.get("mcpServers");
+    Iterable<?> iter = servers instanceof Object[] ? Arrays.asList((Object[]) servers) : servers instanceof Iterable ? (Iterable<?>) servers : null;
+    if (iter != null) for (Object o : iter) if (o instanceof Map && ((Map<String, Object>) o).get("name") != null && ((Map<String, Object>) o).get("url") != null) out.add((Map<String, Object>) o);
+    return out;
+  }
+
+  // token null or empty: the server needs none (one kept from before under this name is dropped)
+  public static synchronized void addMcpServer(String issSubId, Map<String, Object> cfg, String token) throws Exception
+  {
+    Map<String, Object> settings = getSettings(issSubId);
+    if (settings == null) throw new Exception("User settings not loaded (is Google Drive reachable?)");
+    String name = str(cfg.get("name"));
+    List<Map<String, Object>> servers = getMcpServers(issSubId);
+    servers.removeIf(s -> name.equals(str(s.get("name"))));
+    servers.add(cfg);
+    settings.put("mcpServers", servers);
+    save(issSubId);
+    setMcpToken(issSubId, name, token);
+  }
+
+  public static synchronized void removeMcpServer(String issSubId, String name) throws Exception
+  {
+    Map<String, Object> settings = getSettings(issSubId);
+    if (settings == null) throw new Exception("User settings not loaded");
+    List<Map<String, Object>> servers = getMcpServers(issSubId);
+    if (!servers.removeIf(s -> name.equals(str(s.get("name"))))) throw new Exception("MCP server not found: " + name);
+    settings.put("mcpServers", servers);
+    save(issSubId);
+    setMcpToken(issSubId, name, null);
+  }
+
+  public static String getMcpToken(String issSubId, String name)
+  {
+    return getToken(issSubId, SessionTracker.KEY_MCP_TOKENS, name);
+  }
+
+  private static void setMcpToken(String issSubId, String name, String token)
+  {
+    setToken(issSubId, SessionTracker.KEY_MCP_TOKENS, name, token);
+  }
+
+  // A token of the given kind (a key of the .vibed file that holds a map from name to token)
+  @SuppressWarnings("unchecked")
+  private static String getToken(String issSubId, String kind, String name)
+  {
+    Map<String, Object> userData = SessionTracker.getUserData(issSubId);
+    Object tokens = userData != null ? userData.get(kind) : null;
+    Object token = tokens instanceof Map ? ((Map<String, Object>) tokens).get(name) : null;
+    return token instanceof String && !((String) token).isEmpty() ? (String) token : null;
+  }
+
+  // Written to the encrypted file at once: it is otherwise only saved when the user's last session ends
+  @SuppressWarnings("unchecked")
+  private static void setToken(String issSubId, String kind, String name, String token)
+  {
+    Map<String, Object> userData = SessionTracker.getUserData(issSubId);
+    if (userData == null) return;
+    Map<String, Object> tokens = userData.get(kind) instanceof Map ? new HashMap<>((Map<String, Object>) userData.get(kind)) : new HashMap<>();
+    boolean changed = token == null || token.isEmpty() ? tokens.remove(name) != null : !token.equals(tokens.put(name, token));
+    if (!changed) return;
+    userData.put(kind, tokens);
+    SessionTracker.saveUserJsonData(issSubId, userData);
+  }
+
+  // ---------- Dropbox ({type: "dropbox", name, account}); the refresh token is in the .vibed file ----------
+
+  // After the user allowed the connection at Dropbox (AuthDropboxBean)
+  public static synchronized void addDropbox(String issSubId, String email, String name, String account, String refreshToken) throws Exception
+  {
+    Map<String, Object> settings = getSettings(issSubId);
+    if (settings == null) throw new Exception("User settings not loaded (is Google Drive reachable?)");
+    List<Map<String, Object>> providers = providerList(settings);
+    for (Map<String, Object> p : providers) if (name.equals(str(p.get("name"))) && !"dropbox".equals(str(p.get("type")))) throw new Exception("You already have a storage named \"" + name + "\"; choose another name.");
+    Map<String, Object> cfg = new HashMap<>();
+    cfg.put("type", "dropbox");
+    cfg.put("name", name);
+    cfg.put("account", account == null ? "" : account);
+    providers.removeIf(p -> name.equals(str(p.get("name"))));
+    providers.add(cfg);
+    save(issSubId);
+    setToken(issSubId, SessionTracker.KEY_DROPBOX_TOKENS, name, refreshToken);
+    SessionTracker.unregisterProvider(issSubId, providerKey(cfg));
+    registerOne(issSubId, email, cfg, null);
   }
 
   // Web Push subscriptions of the user's browsers ({endpoint, p256dh, auth, created}), one per endpoint
@@ -205,6 +303,39 @@ public class UserSettings
     try { save(issSubId); } catch (Exception e) { System.out.println("UserSettings: push subscription removal not saved: " + e.getMessage()); }
   }
 
+  // Names of the voices this user added to the shared voice library: they may delete those again
+  public static List<String> getVoices(String issSubId)
+  {
+    Map<String, Object> settings = getSettings(issSubId);
+    List<String> out = new ArrayList<>();
+    if (settings == null) return out;
+    Object voices = settings.get("voices");
+    Iterable<?> iter = voices instanceof Object[] ? Arrays.asList((Object[]) voices) : voices instanceof Iterable ? (Iterable<?>) voices : null;
+    if (iter != null) for (Object o : iter) if (o != null) out.add(o.toString());
+    return out;
+  }
+
+  public static synchronized void addVoice(String issSubId, String voice) throws Exception
+  {
+    Map<String, Object> settings = getSettings(issSubId);
+    if (settings == null) throw new Exception("User settings not loaded (is Google Drive reachable?)");
+    List<String> voices = getVoices(issSubId);
+    if (voices.contains(voice)) return;
+    voices.add(voice);
+    settings.put("voices", voices);
+    save(issSubId);
+  }
+
+  public static synchronized void removeVoice(String issSubId, String voice)
+  {
+    Map<String, Object> settings = getSettings(issSubId);
+    if (settings == null) return;
+    List<String> voices = getVoices(issSubId);
+    if (!voices.remove(voice)) return;
+    settings.put("voices", voices);
+    try { save(issSubId); } catch (Exception e) { System.out.println("UserSettings: voice removal not saved: " + e.getMessage()); }
+  }
+
   @SuppressWarnings("unchecked")
   private static void save(String issSubId) throws Exception
   {
@@ -234,9 +365,18 @@ public class UserSettings
   private static void registerOne(String issSubId, String email, Map<String, Object> cfg, Map<String, Object> sshKey) throws Exception
   {
     String type = str(cfg.get("type"));
-    if (!"ssh".equals(type)) return; // future types: gdrive, dropbox, pcloud, s3, onedrive, jdbc, vnc, ...
+    String key = providerKey(cfg);
+    if ("dropbox".equals(type))
+    {
+      if (SessionTracker.getProvider(issSubId, key) != null) return;
+      String refreshToken = getToken(issSubId, SessionTracker.KEY_DROPBOX_TOKENS, str(cfg.get("name")));
+      // Without a token (the .vibed file was lost) the entry stays in the list and says it must be connected again
+      if (refreshToken == null || !DropboxProvider.isConfigured()) return;
+      SessionTracker.registerProvider(issSubId, key, new DropboxProvider(email, key, refreshToken));
+      return;
+    }
+    if (!"ssh".equals(type)) return; // future types: gdrive, pcloud, s3, onedrive, jdbc, vnc, ...
     if (sshKey == null || sshKey.get("privateKey") == null) return;
-    String key = providerKey(str(cfg.get("name")));
     if (SessionTracker.getProvider(issSubId, key) != null) return;
     SshFileProvider provider = new SshFileProvider(email, key, key, str(cfg.get("host")), port(cfg), str(cfg.get("user")), (String) sshKey.get("privateKey"), (String) sshKey.get("publicKey"), str(cfg.get("root")));
     SessionTracker.registerProvider(issSubId, key, provider);
@@ -317,6 +457,18 @@ public class UserSettings
   private static String providerKey(String name)
   {
     return PROVIDER_KEY_PREFIX + (name == null ? "server" : name.replace("/", "-"));
+  }
+
+  // The same for a settings entry of any type: "SSH name", "Dropbox name"
+  private static String providerKey(Map<String, Object> cfg)
+  {
+    String name = str(cfg.get("name"));
+    return "dropbox".equals(str(cfg.get("type"))) ? "Dropbox " + (name == null ? "account" : name.replace("/", "-")) : providerKey(name);
+  }
+
+  public static boolean hasDropboxToken(String issSubId, String name)
+  {
+    return getToken(issSubId, SessionTracker.KEY_DROPBOX_TOKENS, name) != null;
   }
 
   private static String str(Object o)

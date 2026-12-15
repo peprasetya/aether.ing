@@ -6,15 +6,15 @@ import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import org.eclipse.jetty.util.ajax.JSON;
+import ing.aether.tools.JSON;
 
 import ing.aether.data.Agent;
 import ing.aether.socket.AetherWebSocket;
 import ing.aether.tools.ai.AITools;
 import ing.aether.tools.ai.AgentWorker;
 import ing.aether.tools.ai.LlmProviders;
-import jakarta.servlet.http.HttpSession;
-import jakarta.websocket.Session;
+import ing.aether.web.WebSession;
+import ing.aether.web.WebSocket;
 
 // The orchestrator's completion gate. "Done" is decided outside the model, cheapest check first:
 // 1. todo ledger (every item done), 2. the project's verify command from AGENTS.md (build/tests over
@@ -30,7 +30,7 @@ public class StopGates
   private static final int REVIEW_CONTEXT_CHARS = 60000;
 
   @SuppressWarnings("unchecked")
-  public static String finish(HttpSession session, String runId, Map<String, Object> args) throws InterruptedException
+  public static String finish(WebSession session, String runId, Map<String, Object> args) throws InterruptedException
   {
     AgentRun run = RunManager.get(runId);
     String summary = args.get("summary") != null ? String.valueOf(args.get("summary")) : "";
@@ -108,7 +108,7 @@ public class StopGates
     RunManager.emit(run.runId, m, true);
   }
 
-  public static String verifyCommand(HttpSession session)
+  public static String verifyCommand(WebSession session)
   {
     String wd = (String) session.getAttribute("workingDirectory");
     if (wd == null) return null;
@@ -127,7 +127,7 @@ public class StopGates
   // ===== reviewer =====
 
   @SuppressWarnings("unchecked")
-  private static Map<String, Object> review(HttpSession session, AgentRun run, String summary, String verifyOutput)
+  private static Map<String, Object> review(WebSession session, AgentRun run, String summary, String verifyOutput)
   {
     RunManager.emit(run.runId, Map.of("type", "review_start", "model", run.reviewerModel), true);
     Map<String, Object> verdict;
@@ -155,7 +155,7 @@ public class StopGates
   }
 
   @SuppressWarnings("unchecked")
-  private static String reviewContext(HttpSession session, AgentRun run, String summary, String verifyOutput)
+  private static String reviewContext(WebSession session, AgentRun run, String summary, String verifyOutput)
   {
     StringBuilder sb = new StringBuilder();
     sb.append("# Objective\n").append(run.objective).append("\n\n");
@@ -234,7 +234,7 @@ public class StopGates
   // ===== git checkpoints (SSH working directories only) =====
 
   // Records the pre-run state under a private ref; the user's HEAD, index and stash list stay untouched
-  public static void captureGitBase(HttpSession session, AgentRun run)
+  public static void captureGitBase(WebSession session, AgentRun run)
   {
     if (run == null || run.gitBase != null || !AITools.isSshWorkingDir(session)) return;
     String cmd = "git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 3; base=$(git stash create 2>/dev/null); [ -z \"$base\" ] && base=$(git rev-parse HEAD 2>/dev/null); [ -z \"$base\" ] && exit 4; git update-ref refs/aether/runs/" + run.runId + "/base $base && echo $base";
@@ -252,7 +252,7 @@ public class StopGates
     catch (Exception e) { System.out.println("StopGates: git base not captured: " + e.getMessage()); }
   }
 
-  public static String gitDiff(HttpSession session, AgentRun run)
+  public static String gitDiff(WebSession session, AgentRun run)
   {
     if (run.gitBase == null || session == null) return null;
     try
@@ -265,7 +265,7 @@ public class StopGates
   }
 
   // Changes tab: the run's changed files plus, on git projects, the real diff since the run started
-  public static void sendChanges(Session socket, String runId, String issSubId)
+  public static void sendChanges(WebSocket socket, String runId, String issSubId)
   {
     AgentRun run = RunManager.getOwned(runId, issSubId);
     Map<String, Object> m = new HashMap<>();
@@ -279,7 +279,7 @@ public class StopGates
       return;
     }
     List<String> files = new ArrayList<>();
-    HttpSession s = run.session != null ? run.session.asHttpSession() : null;
+    WebSession s = run.session != null ? run.session.asHttpSession() : null;
     for (String f : new ArrayList<>(run.changedFiles)) files.add(s != null ? AITools.resolveRelativePath(s, f) : f);
     m.put("files", files);
     RunManager.AI_EXECUTOR.submit(() ->

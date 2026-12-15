@@ -4,12 +4,12 @@ import java.util.*;
 import java.util.regex.Pattern;
 
 import ing.aether.CommandRegister;
-import ing.aether.Portal;
+import ing.aether.Aether;
 import ing.aether.data.UserSettings;
 import ing.aether.tools.ai.LlmProviders;
 
-@CommandRegister(value=SettingBean.COMMAND,accessType=1,createSession=true,preventCache=true)
-@CommandRegister(value=SettingBean.CMDProvider,accessType=1,createSession=true,preventCache=true)
+@CommandRegister(value=SettingBean.COMMAND,accessType=1,createSession=true,preventCache=true,postOnly=true)
+@CommandRegister(value=SettingBean.CMDProvider,accessType=1,createSession=true,preventCache=true,postOnly=true)
 public class SettingBean extends BeanObject
 {
   public static final String COMMAND="setting";
@@ -49,6 +49,15 @@ public class SettingBean extends BeanObject
   public SettingBean()
   {
   }
+
+  // The Dropbox app users connect their Dropbox through (admin, aether.json "Dropbox"); the secret is never sent back
+  private String dropboxkey;
+  private String dropboxsecret;
+  public void setDropboxkey(String dropboxkey){this.dropboxkey=dropboxkey;}
+  public void setDropboxsecret(String dropboxsecret){this.dropboxsecret=dropboxsecret;}
+  public boolean isDropboxConnected(String name){return UserSettings.hasDropboxToken((String)session.getAttribute(Aether.SessionAccountID), name);}
+  public String getDropboxkey(){String key=ing.aether.data.DropboxProvider.appKey(); return key==null ? "" : key;}
+  public boolean isDropboxReady(){return ing.aether.data.DropboxProvider.isConfigured();}
 
   public String getSearchkey(){return searchkey;}
   public void setSearchkey(String searchkey){this.searchkey=searchkey;}
@@ -103,8 +112,8 @@ public class SettingBean extends BeanObject
   protected void processData()
   {
     // Storage providers are per-user settings, kept in the user's own Drive; no admin needed
-    String issSubId=(String)session.getAttribute(Portal.SessionAccountID);
-    String email=(String)session.getAttribute(Portal.SessionEmail);
+    String issSubId=(String)session.getAttribute(Aether.SessionAccountID);
+    String email=(String)session.getAttribute(Aether.SessionEmail);
     UserSettings.ensureLoaded(issSubId, email);
 
     if ("addProvider".equals(action))
@@ -150,11 +159,23 @@ public class SettingBean extends BeanObject
     // before saveConfig below gets a chance to read them.
     if ("saveConfig".equals(action))
     {
-      if (searchkey!=null) Portal.setProperties("SearchKey",new Object[]{searchkey});
-      if (searchprovider!=null && !searchprovider.isEmpty()) Portal.setProperties("SearchProvider",new Object[]{searchprovider});
-      if (internalmodel!=null && !internalmodel.isEmpty()) Portal.setProperties(Portal.PropInternalModel,new Object[]{internalmodel});
+      if (searchkey!=null) Aether.setProperties("SearchKey",new Object[]{searchkey});
+      if (searchprovider!=null && !searchprovider.isEmpty()) Aether.setProperties("SearchProvider",new Object[]{searchprovider});
+      if (internalmodel!=null && !internalmodel.isEmpty()) Aether.setProperties(Aether.PropInternalModel,new Object[]{internalmodel});
       success=true;
       message="Configuration saved";
+    }
+    else if ("saveDropbox".equals(action))
+    {
+      Map<String, Object> current=Aether.getProperty(ing.aether.data.DropboxProvider.PROPERTY);
+      Map<String, Object> dropbox=current==null ? new HashMap<>() : new HashMap<>(current);
+      dropbox.put(ing.aether.data.DropboxProvider.KEY_APP_KEY, dropboxkey==null ? "" : dropboxkey.trim());
+      // An empty secret field keeps the one that is set
+      if (dropboxsecret!=null && !dropboxsecret.trim().isEmpty()) dropbox.put(ing.aether.data.DropboxProvider.KEY_APP_SECRET, dropboxsecret.trim());
+      Aether.setProperty(ing.aether.data.DropboxProvider.PROPERTY, dropbox);
+      dropboxsecret=null;
+      success=true;
+      message="Dropbox app saved";
     }
     else if ("addLlmProvider".equals(action))
     {
@@ -177,7 +198,7 @@ public class SettingBean extends BeanObject
           entry.put(LlmProviders.KeyUrl,urlValue);
           entry.put(LlmProviders.KeyApiKey,llmkey==null?"":llmkey.trim());
           current.add(entry);
-          Portal.setProperties(Portal.PropLlmProviders,current.toArray());
+          Aether.setProperties(Aether.PropLlmProviders,current.toArray());
           LlmProviders.invalidateCache();
           success=true;
           message="LLM provider added";
@@ -193,7 +214,7 @@ public class SettingBean extends BeanObject
         boolean removed=current.removeIf(p -> value.equals(String.valueOf(p.get(LlmProviders.KeyName))));
         if (removed)
         {
-          Portal.setProperties(Portal.PropLlmProviders,current.toArray());
+          Aether.setProperties(Aether.PropLlmProviders,current.toArray());
           LlmProviders.invalidateCache();
           success=true;
           message="LLM provider removed";
@@ -203,44 +224,44 @@ public class SettingBean extends BeanObject
     }
     else if ("toggleMonitor".equals(action))
     {
-      Boolean isMonitoring = (Boolean) session.getAttribute(Portal.SessionMonitor);
+      Boolean isMonitoring = (Boolean) session.getAttribute(Aether.SessionMonitor);
       if (isMonitoring == null) isMonitoring = false;
 
       success=true;
       if (!isMonitoring)
       {
         ing.aether.tools.MonitorWorker.start(session);
-        session.setAttribute(Portal.SessionMonitor, true);
+        session.setAttribute(Aether.SessionMonitor, true);
         message = "Monitoring started";
       }
       else
       {
         ing.aether.tools.MonitorWorker.stop(session);
-        session.setAttribute(Portal.SessionMonitor, false);
+        session.setAttribute(Aether.SessionMonitor, false);
         message = "Monitoring stopped";
       }
     }
     else if ("addAdmin".equals(action) && value!=null && !value.isEmpty())
     {
-      addProperty(Portal.PropAdmin,value);
+      addProperty(Aether.PropAdmin,value);
       success=true;
       message="Admin added";
     }
     else if ("removeAdmin".equals(action) && value!=null)
     {
-      removeProperty(Portal.PropAdmin,value);
+      removeProperty(Aether.PropAdmin,value);
       success=true;
       message="Admin removed";
     }
     else if ("addAllowed".equals(action) && value!=null && !value.isEmpty())
     {
-      addProperty(Portal.PropAllowedUsers,value);
+      addProperty(Aether.PropAllowedUsers,value);
       success=true;
       message="User added to allowed list";
     }
     else if ("removeAllowed".equals(action) && value!=null)
     {
-      removeProperty(Portal.PropAllowedUsers,value);
+      removeProperty(Aether.PropAllowedUsers,value);
       success=true;
       message="User removed from allowed list";
     }
@@ -248,7 +269,7 @@ public class SettingBean extends BeanObject
     {
       if (isValidRegex(value))
       {
-        addProperty(Portal.PropModelFilters,value);
+        addProperty(Aether.PropModelFilters,value);
         success=true;
         message="Model filter added";
       }
@@ -256,7 +277,7 @@ public class SettingBean extends BeanObject
     }
     else if ("removeFilter".equals(action) && value!=null)
     {
-      removeProperty(Portal.PropModelFilters,value);
+      removeProperty(Aether.PropModelFilters,value);
       success=true;
       message="Model filter removed";
     }
@@ -268,34 +289,34 @@ public class SettingBean extends BeanObject
   {
     // Fresh install: seed the legacy OllamaUrl so LlmProviders derives a working default
     // provider ("Ollama" at localhost) before the admin configures anything
-    Object[] llmArr=Portal.getProperties(Portal.PropLlmProviders);
-    Object[] ollamaArr=Portal.getProperties(Portal.PropOllamaUrl);
+    Object[] llmArr=Aether.getProperties(Aether.PropLlmProviders);
+    Object[] ollamaArr=Aether.getProperties(Aether.PropOllamaUrl);
     if ((llmArr==null || llmArr.length==0) && (ollamaArr==null || ollamaArr.length==0))
-      Portal.setProperties(Portal.PropOllamaUrl, new Object[]{DefaultOllamaUrl});
+      Aether.setProperties(Aether.PropOllamaUrl, new Object[]{DefaultOllamaUrl});
 
     llmProviders=LlmProviders.getProviders();
     allModels=LlmProviders.listModels((Object[])null);
 
-    Object[] internalArr=Portal.getProperties(Portal.PropInternalModel);
+    Object[] internalArr=Aether.getProperties(Aether.PropInternalModel);
     internalmodel=(internalArr!=null && internalArr.length>0)?(String)internalArr[0]:LlmProviders.internalModel();
 
-    Object[] searchArr=Portal.getProperties("SearchKey");
+    Object[] searchArr=Aether.getProperties("SearchKey");
     searchkey=(searchArr!=null && searchArr.length>0)?(String)searchArr[0]:"";
 
-    Object[] searchProvArr=Portal.getProperties("SearchProvider");
+    Object[] searchProvArr=Aether.getProperties("SearchProvider");
     searchprovider=(searchProvArr!=null && searchProvArr.length>0)?(String)searchProvArr[0]:"brave";
 
-    Object[] adminArr=Portal.getProperties(Portal.PropAdmin);
+    Object[] adminArr=Aether.getProperties(Aether.PropAdmin);
     admins=Arrays.stream(adminArr!=null?adminArr:new Object[0]).map(Object::toString).toArray(String[]::new);
 
-    Object[] allowedArr=Portal.getProperties(Portal.PropAllowedUsers);
+    Object[] allowedArr=Aether.getProperties(Aether.PropAllowedUsers);
     allowedUsers=Arrays.stream(allowedArr!=null?allowedArr:new Object[0]).map(Object::toString).toArray(String[]::new);
 
-    Object[] filterArr=Portal.getProperties(Portal.PropModelFilters);
+    Object[] filterArr=Aether.getProperties(Aether.PropModelFilters);
     if (filterArr==null || filterArr.length==0)
     {
       modelFilters=new String[]{DefaultModelFilter};
-      Portal.setProperties(Portal.PropModelFilters, (Object[])modelFilters);
+      Aether.setProperties(Aether.PropModelFilters, (Object[])modelFilters);
     }
     else
     {
@@ -305,23 +326,23 @@ public class SettingBean extends BeanObject
 
   private void addProperty(String key,String newValue)
   {
-    Object[] current=Portal.getProperties(key);
+    Object[] current=Aether.getProperties(key);
     List<Object> list=new ArrayList<>(Arrays.asList(current!=null?current:new Object[0]));
     if (!list.contains(newValue))
     {
       list.add(newValue);
-      Portal.setProperties(key,list.toArray());
+      Aether.setProperties(key,list.toArray());
     }
   }
 
   private void removeProperty(String key,String valueToRemove)
   {
-    Object[] current=Portal.getProperties(key);
+    Object[] current=Aether.getProperties(key);
     if (current==null) return;
     List<Object> list=new ArrayList<>(Arrays.asList(current));
     if (list.remove(valueToRemove))
     {
-      Portal.setProperties(key,list.toArray());
+      Aether.setProperties(key,list.toArray());
     }
   }
 

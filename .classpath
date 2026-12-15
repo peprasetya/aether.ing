@@ -13,7 +13,6 @@
 	</classpathentry>
 	<classpathentry kind="con" path="org.eclipse.jst.j2ee.internal.web.container"/>
 	<classpathentry kind="con" path="org.eclipse.jst.j2ee.internal.module.container"/>
-	<classpathentry kind="con" path="org.eclipse.jdt.USER_LIBRARY/AspectJ RT-1.9.20.1"/>
 	<classpathentry kind="con" path="org.eclipse.jdt.USER_LIBRARY/Jetty-home-12"/>
 	<classpathentry kind="con" path="org.eclipse.jdt.USER_LIBRARY/JSch-2"/>
 	<classpathentry kind="output" path="src/main/webapp/WEB-INF/classes"/>

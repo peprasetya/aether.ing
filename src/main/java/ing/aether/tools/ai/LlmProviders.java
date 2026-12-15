@@ -5,9 +5,9 @@ import java.net.*;
 import java.util.*;
 import java.util.regex.Pattern;
 
-import org.eclipse.jetty.util.ajax.JSON;
+import ing.aether.tools.JSON;
 
-import ing.aether.Portal;
+import ing.aether.Aether;
 
 /**
  * Registry of OpenAI-compatible LLM providers (Ollama, lemonade, OpenAI, OpenRouter, ...).
@@ -56,7 +56,7 @@ public class LlmProviders
   public static List<Map<String, Object>> getProviders()
   {
     List<Map<String, Object>> result=new ArrayList<>();
-    Object[] arr=Portal.getProperties(Portal.PropLlmProviders);
+    Object[] arr=Aether.getProperties(Aether.PropLlmProviders);
     if (arr!=null) for (Object o:arr)
     {
       if (o instanceof Map) result.add((Map<String, Object>)o);
@@ -65,13 +65,13 @@ public class LlmProviders
 
     // Legacy derivation: a deployment configured before multi-provider support behaves as
     // one provider named "Ollama"; nothing is written back until the admin edits providers
-    Object[] urlArr=Portal.getProperties(Portal.PropOllamaUrl);
+    Object[] urlArr=Aether.getProperties(Aether.PropOllamaUrl);
     if (urlArr!=null && urlArr.length>0)
     {
       Map<String, Object> legacy=new HashMap<>();
       legacy.put(KeyName,"Ollama");
       legacy.put(KeyUrl,urlArr[0]);
-      Object[] keyArr=Portal.getProperties(Portal.PropApiKey);
+      Object[] keyArr=Aether.getProperties(Aether.PropApiKey);
       legacy.put(KeyApiKey,(keyArr!=null && keyArr.length>0)?keyArr[0]:"");
       result.add(legacy);
     }
@@ -117,7 +117,7 @@ public class LlmProviders
   // The model used for internal background queries (chat titles, personality analysis)
   public static String internalModel()
   {
-    Object[] arr=Portal.getProperties(Portal.PropInternalModel);
+    Object[] arr=Aether.getProperties(Aether.PropInternalModel);
     if (arr!=null && arr.length>0 && arr[0]!=null && !arr[0].toString().isEmpty()) return arr[0].toString();
     return qualify("gemma4:e4b-it-bf16");
   }
@@ -133,6 +133,8 @@ public class LlmProviders
   public static final String KindEmbedding="embedding";
   public static final String KindVideo="video";
   public static final String Kind3d="3d";
+  public static final String KindSpeech="speech";
+  public static final String KindTranscription="transcription";
 
   // The provider's own description of a model, or null: {kind, endpoint, title, description, parameters}
   public static Map<String, Object> modelInfo(String qualifiedModel)
@@ -142,17 +144,63 @@ public class LlmProviders
     return cachedInfo.get(qualifiedModel);
   }
 
+  // What the provider says about a chat model's thinking (hemera, in /v1/models): {on, efforts, range, default,
+  // switch}. Null when it says nothing: a provider that describes none of its models, or a model that does not think
+  @SuppressWarnings("unchecked")
+  public static Map<String, Object> thinkingInfo(String qualifiedModel)
+  {
+    Map<String, Object> info=modelInfo(qualifiedModel);
+    return info!=null && info.get("thinking") instanceof Map ? (Map<String, Object>)info.get("thinking") : null;
+  }
+
+  // Puts the thinking choice into a chat request, in the form the model's provider asks for. mode is what the
+  // selector offers: one of the model's efforts, "on" or "off"; null leaves the model to its own default.
+  //  - A provider that describes its models (hemera): only what the model reports is sent. An effort goes as
+  //    reasoning_effort; on and off go as the effort "off"/"none" where the model has it, else as the
+  //    enable_thinking switch; a choice the model does not offer is left out, so the model's default applies
+  //    (hemera refuses a value it does not know). A model that reports no thinking gets no field at all.
+  //  - Any other provider: as before, reasoning_effort with "off" sent as "none".
+  public static void applyThinking(Map<String, Object> request,String qualifiedModel,String mode)
+  {
+    if (modelInfo(qualifiedModel)==null)
+    {
+      if (mode!=null) request.put("reasoning_effort", "off".equals(mode) ? "none" : mode);
+      return;
+    }
+    Map<String, Object> thinking=thinkingInfo(qualifiedModel);
+    if (thinking==null || mode==null) return;
+    List<String> efforts=new ArrayList<>();
+    if (thinking.get("efforts") instanceof Object[]) for (Object effort:(Object[])thinking.get("efforts")) if (effort instanceof String) efforts.add((String)effort);
+    boolean hasSwitch=Boolean.TRUE.equals(thinking.get("switch"));
+    boolean on=Boolean.TRUE.equals(thinking.get("on"));
+    if ("off".equals(mode) || "none".equals(mode))
+    {
+      if (efforts.contains(mode)) request.put("reasoning_effort", mode);
+      else if (efforts.contains("off")) request.put("reasoning_effort", "off");
+      else if (efforts.contains("none")) request.put("reasoning_effort", "none");
+      else if (hasSwitch) request.put("chat_template_kwargs", Map.of("enable_thinking", false));
+      return;
+    }
+    if ("on".equals(mode))
+    {
+      if (hasSwitch) request.put("chat_template_kwargs", Map.of("enable_thinking", true));
+      return;
+    }
+    if (!efforts.contains(mode)) return;
+    request.put("reasoning_effort", mode);
+    // A model that does not think unless asked needs the switch as well as the effort
+    if (!on && hasSwitch) request.put("chat_template_kwargs", Map.of("enable_thinking", true));
+  }
+
   public static String modelKind(String qualifiedModel)
   {
     if (qualifiedModel==null) return KindText;
     // Right after a restart nothing has listed the models yet, and a video model's name alone reads as text
     if (cachedModels==null) listModels((Object[])null);
     Map<String, Object> info=cachedInfo.get(qualifiedModel);
-    if (info!=null && info.get("kind") instanceof String)
-    {
-      String kind=(String)info.get("kind");
-      if (KindText.equals(kind) || KindImage.equals(kind) || KindVideo.equals(kind) || Kind3d.equals(kind) || KindEmbedding.equals(kind)) return kind;
-    }
+    // The server's own word wins, whatever the kind: speech, transcription, diarization and voice-changer
+    // models fell through to the name rules below and showed up as chat models
+    if (info!=null && info.get("kind") instanceof String && !((String)info.get("kind")).isEmpty()) return (String)info.get("kind");
     int idx=qualifiedModel.indexOf(SEPARATOR);
     String bare=idx>0?qualifiedModel.substring(idx+SEPARATOR.length()):qualifiedModel;
     if (EMBEDDING_MODEL.matcher(bare).find()) return KindEmbedding;
@@ -170,7 +218,7 @@ public class LlmProviders
   // Admins see everything; allowed users see only models passing the configured filters
   public static List<String> listModels(boolean isAdmin)
   {
-    return listModels(isAdmin?null:Portal.getProperties(Portal.PropModelFilters));
+    return listModels(isAdmin?null:Aether.getProperties(Aether.PropModelFilters));
   }
 
   // All models of all providers as qualified ids, cached for CACHE_TTL_MS. filters=null

@@ -133,5 +133,12 @@ public interface FileProvider
    * Returns a relative, human-readable path for the given path/ID suffix.
    */
   default String getRelativePath(String path) throws Exception {return path;}
+
+  /**
+   * Change detection for the explorer (TreeWatcher): which of the given folders may have changed since the
+   * previous call. state belongs to this provider and survives between calls (a feed position, a watch service).
+   * null means the provider cannot tell, and every folder is listed again and compared.
+   */
+  default java.util.Set<String> changedFolders(java.util.Set<String> folders, Map<String, Object> state) throws Exception {return null;}
 }
 

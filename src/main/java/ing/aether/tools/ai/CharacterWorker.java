@@ -6,9 +6,9 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
-import jakarta.servlet.http.HttpSession;
+import ing.aether.web.WebSession;
 
-import org.eclipse.jetty.util.ajax.JSON;
+import ing.aether.tools.JSON;
 
 import ing.aether.SessionTracker;
 import ing.aether.socket.AetherWebSocket;
@@ -35,7 +35,7 @@ public class CharacterWorker
 
   // Pushes the stored list at once, then re-extracts it when AGENTS.md changed since the last extraction or force is set.
   // Runs in the background; the browser receives a characters_update for each stage
-  public static void sync(HttpSession session, boolean force)
+  public static void sync(WebSession session, boolean force)
   {
     final String workingDir = (String) session.getAttribute("workingDirectory");
     if (workingDir == null) return;
@@ -44,7 +44,7 @@ public class CharacterWorker
     {
       try
       {
-        HttpSession live = SessionTracker.getSessionById(sid);
+        WebSession live = SessionTracker.getSessionById(sid);
         if (live == null) live = session;
         String md;
         try { md = AITools.readFile(live, workingDir + "/AGENTS.md"); }
@@ -75,7 +75,7 @@ public class CharacterWorker
               AetherWebSocket.notify(sid, "Could not read a character list from the model's answer. Try Resync again.");
               return;
             }
-            HttpSession s = SessionTracker.getSessionById(sid);
+            WebSession s = SessionTracker.getSessionById(sid);
             if (s == null) s = session;
             save(s, workingDir, hash, list);
             push(sid, workingDir, list);
@@ -146,7 +146,7 @@ public class CharacterWorker
   }
 
   @SuppressWarnings("unchecked")
-  private static Map<String, Object> readStored(HttpSession session, String workingDir)
+  private static Map<String, Object> readStored(WebSession session, String workingDir)
   {
     try
     {
@@ -168,7 +168,7 @@ public class CharacterWorker
     return list;
   }
 
-  private static void save(HttpSession session, String workingDir, String hash, List<Map<String, Object>> list) throws Exception
+  private static void save(WebSession session, String workingDir, String hash, List<Map<String, Object>> list) throws Exception
   {
     AgentWorker.atomicConfigWrite(session, workingDir + "/aether.ing.json", (s, config) ->
     {

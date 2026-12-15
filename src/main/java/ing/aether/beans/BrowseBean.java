@@ -5,10 +5,10 @@ import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
-import org.eclipse.jetty.util.ajax.JSON;
+import ing.aether.tools.JSON;
 
 import ing.aether.CommandRegister;
-import ing.aether.Portal;
+import ing.aether.Aether;
 import ing.aether.data.FileItem;
 import ing.aether.data.FileProvider;
 import ing.aether.data.FileProviderRegistry;
@@ -117,8 +117,8 @@ public class BrowseBean extends BeanObject implements Comparator<Object>
     {
       loadAIData();
       ArrayList<FileItem> items = new ArrayList<>();
-      String sessionEmail = (String) session.getAttribute(Portal.SessionEmail);
-      boolean isAdmin = Optional.ofNullable((Boolean) session.getAttribute(Portal.SessionAdmin)).orElse(false);
+      String sessionEmail = (String) session.getAttribute(Aether.SessionEmail);
+      boolean isAdmin = Optional.ofNullable((Boolean) session.getAttribute(Aether.SessionAdmin)).orElse(false);
 
       for (String providerName : FileProviderRegistry.getProviderNames(session))
       {

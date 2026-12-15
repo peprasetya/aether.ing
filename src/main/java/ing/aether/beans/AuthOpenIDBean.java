@@ -3,7 +3,7 @@ package ing.aether.beans;
 import java.io.*;
 import java.util.*;
 
-import org.eclipse.jetty.util.ajax.JSON;
+import ing.aether.tools.JSON;
 
 import ing.aether.*;
 import ing.aether.tools.*;
@@ -56,7 +56,7 @@ public class AuthOpenIDBean extends BeanObject
     if (openIds==null || configCheck<System.currentTimeMillis()) try
     {
       if (openIds==null)openIds=new ArrayList<OpenID>(); else openIds.clear();
-      Object[] auth=Portal.getProperties(Portal.PropAuth);
+      Object[] auth=Aether.getProperties(Aether.PropAuth);
       if (auth==null || auth.length==0)
       {
         System.out.println("Authentication is not SET!!!!");
@@ -210,9 +210,9 @@ public class AuthOpenIDBean extends BeanObject
           String issSubId=(idClaim.containsKey(KeyISS)?(String)idClaim.get(KeyISS):"")+"/"+(idClaim.containsKey(KeySUB)?(String)idClaim.get(KeySUB):"");
           if (issSubId==null || issSubId.length()<2) System.out.println("WARN: incomplete ISS/SUB claim from "+provider);
           
-          session.setAttribute(Portal.SessionEmail,tEmai);
-          session.setAttribute(Portal.SessionAccountID,issSubId);
-          session.setAttribute(Portal.SessionLoginProvider,String.valueOf(provider));
+          session.setAttribute(Aether.SessionEmail,tEmai);
+          session.setAttribute(Aether.SessionAccountID,issSubId);
+          session.setAttribute(Aether.SessionLoginProvider,String.valueOf(provider));
           SessionTracker.sessionCheck(session);
 
           Map<String, Object> userData = SessionTracker.getSessionData(session);
@@ -236,17 +236,17 @@ public class AuthOpenIDBean extends BeanObject
           }
 
           boolean isAdmin = false;
-          Object[] adminArr=Portal.getProperties(Portal.PropAdmin);
+          Object[] adminArr=Aether.getProperties(Aether.PropAdmin);
           if (adminArr==null || adminArr.length==0)
           {
             isAdmin = true;
             adminArr=new Object[]{tEmai};
-            Portal.setProperties(Portal.PropAdmin,adminArr);
+            Aether.setProperties(Aether.PropAdmin,adminArr);
           } else for (int i=0;i<adminArr.length;i++)
           {
             if (adminArr[i].equals(tEmai)) isAdmin = true;
           }
-          session.setAttribute(Portal.SessionAdmin, isAdmin);
+          session.setAttribute(Aether.SessionAdmin, isAdmin);
           return;
         }catch (IOException e)
         {

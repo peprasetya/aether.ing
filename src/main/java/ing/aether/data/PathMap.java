@@ -4,9 +4,9 @@ import java.io.File;
 import java.util.*;
 import java.util.stream.IntStream; // For streaming array
 
-import ing.aether.Portal;
+import ing.aether.Aether;
 import ing.aether.SessionTracker;
-import jakarta.servlet.http.HttpSession;
+import ing.aether.web.WebSession;
 
 public class PathMap
 {
@@ -17,7 +17,7 @@ public class PathMap
   private String oriPath=null;
   private String subPath=null;
   private String realPath=null;
-  private HttpSession session=null;
+  private WebSession session=null;
   private FileProvider provider=null;
 
   public int getLength(){return pathLength;}
@@ -27,11 +27,11 @@ public class PathMap
   public String getSuffix(){return subPath;}
   public String[] getSubPaths(){return subPaths;}
   public String getRealPath(){return realPath;}
-  public HttpSession getSession(){return session;}
+  public WebSession getSession(){return session;}
   public FileProvider getProvider(){return provider;}
  
   @SuppressWarnings("unchecked")
-  public PathMap(String path,HttpSession currentSession)
+  public PathMap(String path,WebSession currentSession)
   {
     if (path.startsWith("/")) path = path.substring(1);
     String[] paths=path.split("/");
@@ -46,7 +46,7 @@ public class PathMap
     if (pathLength<libIdx)return;
 
 
-    boolean checkAdmin=Optional.ofNullable(this.session).map(s -> (Boolean)s.getAttribute(Portal.SessionAdmin)).orElse(false);
+    boolean checkAdmin=Optional.ofNullable(this.session).map(s -> (Boolean)s.getAttribute(Aether.SessionAdmin)).orElse(false);
     if (this.pathLength>libIdx)
     {
       this.prePath=paths[libIdx];
@@ -67,7 +67,7 @@ public class PathMap
       // Ownership check: Ensure session user owns the provider, or is admin
       if (this.provider != null && !checkAdmin)
       {
-        String sessionEmail = (String) this.session.getAttribute(Portal.SessionEmail);
+        String sessionEmail = (String) this.session.getAttribute(Aether.SessionEmail);
         if (sessionEmail == null || !sessionEmail.equals(this.provider.getProviderId()))
         {
           System.err.println("PathMap: Access denied for user " + sessionEmail + " to provider " + this.prePath);

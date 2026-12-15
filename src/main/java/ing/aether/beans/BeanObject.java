@@ -7,15 +7,16 @@ import java.util.*;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
-import org.eclipse.jetty.util.ajax.JSON;
+import ing.aether.tools.JSON;
 
 import ing.aether.Command;
 import ing.aether.CommandRegister;
-import ing.aether.Portal;
+import ing.aether.Aether;
 import ing.aether.data.*;
 import ing.aether.tools.FileUploadParser;
 import ing.aether.tools.ai.AgentWorker;
-import jakarta.servlet.http.*;
+import ing.aether.web.WebRequest;
+import ing.aether.web.WebSession;
 
 public class BeanObject
 {
@@ -24,16 +25,16 @@ public class BeanObject
   public static final String CMDHome="home";
   
   private static final JSON json = new JSON();
-  protected HttpServletRequest request=null;
+  protected WebRequest request=null;
   protected Command command=null;
   protected String redirect=null;
   protected String contentDisposition=null;
-  protected String contentType=Portal.DEFAULT_TYPE;
+  protected String contentType=Aether.DEFAULT_TYPE;
   protected boolean html=true;
   private String order=null;
   private boolean ajaxCall=false;
   protected boolean success=false;
-  protected HttpSession session=null;
+  protected WebSession session=null;
   protected String account=null;
   protected boolean partial=false;
   protected String contentRange=null;
@@ -98,7 +99,7 @@ public class BeanObject
 
   protected ArrayList<FileUploadParser.MultipartItem> uploads=null;
 
-  public void setBeanObjects(HttpServletRequest request,Command command,HttpSession session,String account)
+  public void setBeanObjects(WebRequest request,Command command,WebSession session,String account)
   {
     this.request=request;
     this.command=command;
@@ -125,7 +126,7 @@ public class BeanObject
 
   public void processRequest()
   {
-    path=new PathMap(URLDecoder.decode(request.getRequestURI().substring(request.getContextPath().length()),StandardCharsets.UTF_8),session);
+    path=new PathMap(URLDecoder.decode(request.getRequestURI(),StandardCharsets.UTF_8),session);
     try
     {
       processData();
@@ -148,7 +149,7 @@ public class BeanObject
   public boolean isAdmin()
   {
     if (session==null)return false;
-    Object admin=session.getAttribute(Portal.SessionAdmin);
+    Object admin=session.getAttribute(Aether.SessionAdmin);
     return admin instanceof Boolean?(boolean)admin:false;
   }
   
@@ -159,6 +160,18 @@ public class BeanObject
   
 
   
+
+  // What a dialog shows from the outside (a model server, a file name, the user): escaped for HTML text and attributes
+  public static String html(Object o)
+  {
+    if (o == null) return "";
+    return o.toString().replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;");
+  }
+
+  public static String url(Object o)
+  {
+    return o == null ? "" : URLEncoder.encode(o.toString(), StandardCharsets.UTF_8);
+  }
 
   public void addMultipartItem(FileUploadParser.MultipartItem upload)
   {

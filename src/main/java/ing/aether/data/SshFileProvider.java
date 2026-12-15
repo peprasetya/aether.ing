@@ -179,6 +179,55 @@ public class SshFileProvider implements FileProvider
     finally { ch.disconnect(); }
   }
 
+  // SFTP has no change feed, but a folder's modified time moves whenever something is added, removed or renamed
+  // in it. So each tick asks only for that time, on one channel, and the explorer lists a folder again only when:
+  // - it is seen for the first time, or its time moved (or it cannot be asked: gone or offline);
+  // - its time moved on the previous call: the time counts whole seconds, and a second change within the same
+  //   second would otherwise never show;
+  // - it was not listed for RELIST_MILLIS: a safety net for servers that do not keep folder times
+  private static final long RELIST_MILLIS = 5 * 60 * 1000L;
+
+  @Override
+  @SuppressWarnings("unchecked")
+  public Set<String> changedFolders(Set<String> folders, Map<String, Object> state) throws Exception
+  {
+    Map<String, long[]> seen = (Map<String, long[]>) state.get("folderTimes"); // folder -> { modified time, last listing, settle }
+    if (seen == null)
+    {
+      seen = new HashMap<>();
+      state.put("folderTimes", seen);
+    }
+    seen.keySet().retainAll(folders);
+    Set<String> changed = new HashSet<>();
+    long now = System.currentTimeMillis();
+    ChannelSftp ch = channel();
+    try
+    {
+      for (String folder : folders)
+      {
+        long time;
+        try
+        {
+          time = ch.stat(remote(folder)).getMTime();
+        } catch (SftpException e)
+        {
+          seen.remove(folder);
+          changed.add(folder);
+          continue;
+        }
+        long[] known = seen.get(folder);
+        boolean moved = known == null || known[0] != time;
+        if (moved || known[2] == 1 || now - known[1] > RELIST_MILLIS)
+        {
+          changed.add(folder);
+          seen.put(folder, new long[] { time, now, moved ? 1 : 0 });
+        }
+      }
+    }
+    finally { ch.disconnect(); }
+    return changed;
+  }
+
   @Override
   public boolean exists(String path) throws Exception
   {
@@ -376,7 +425,7 @@ public class SshFileProvider implements FileProvider
     if (item.getType() == FileItem.TYPEDIRECTORY) return "/images/folder.svg";
     String name = item.getName().toLowerCase();
     if (name.endsWith(".mp4") || name.endsWith(".m4v") || name.endsWith(".mkv") || name.endsWith(".avi")) return "/images/video-x-generic.svg";
-    if (name.endsWith(".mp3") || name.endsWith(".wav") || name.endsWith(".ogg") || name.endsWith(".flac")) return "/images/audio-x-generic.svg";
+    if (ing.aether.tools.ai.MediaWorker.isAudioPath(name)) return "/images/audio-x-generic.svg";
     if (name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png") || name.endsWith(".gif") || name.endsWith(".svg")) return "/images/image-x-generic.svg";
     if (name.endsWith(".zip") || name.endsWith(".tar") || name.endsWith(".gz") || name.endsWith(".7z")) return "/images/package-x-generic.svg";
     return "/images/text-x-generic.svg";
@@ -419,6 +468,7 @@ public class SshFileProvider implements FileProvider
     FileItem item = new FileItem(name, remote(subPath), subPath, type);
     item.setSize(attrs.getSize());
     item.setProviderId(providerId);
+    item.setAttribute("lastModified", attrs.getMTime() * 1000L);
     String lower = name.toLowerCase();
     if (lower.endsWith(".java")) item.setMimeType("text/x-java");
     else if (lower.endsWith(".jsp")) item.setMimeType("text/html");

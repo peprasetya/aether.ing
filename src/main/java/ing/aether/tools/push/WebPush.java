@@ -17,12 +17,12 @@ import javax.crypto.Mac;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
-import org.eclipse.jetty.util.ajax.JSON;
+import ing.aether.tools.JSON;
 
-import ing.aether.Portal;
+import ing.aether.Aether;
 import ing.aether.data.UserSettings;
 import ing.aether.socket.AetherWebSocket;
-import jakarta.servlet.http.HttpSession;
+import ing.aether.web.WebSession;
 
 // Standard Web Push (RFC 8030) with VAPID (RFC 8292) and aes128gcm payload encryption (RFC 8291),
 // JDK crypto only. The server's VAPID key pair lives in aether.json ("WebPush"); each user's browser
@@ -52,7 +52,7 @@ public class WebPush
   private static synchronized void ensureKeys() throws Exception
   {
     if (vapid != null) return;
-    Map<String, Object> cfg = Portal.getProperty(PROP);
+    Map<String, Object> cfg = Aether.getProperty(PROP);
     KeyFactory kf = KeyFactory.getInstance("EC");
     if (cfg != null && cfg.get("PrivateKey") instanceof String && cfg.get("PublicKey") instanceof String)
     {
@@ -71,7 +71,7 @@ public class WebPush
       out.put("PrivateKey", Base64.getEncoder().encodeToString(vapid.getPrivate().getEncoded()));
       out.put("PublicKey", Base64.getEncoder().encodeToString(vapid.getPublic().getEncoded()));
       out.put("Subject", subject);
-      Portal.setProperty(PROP, out);
+      Aether.setProperty(PROP, out);
     }
     publicKeyB64 = b64url(uncompressed((ECPublicKey) vapid.getPublic()));
   }
@@ -92,9 +92,9 @@ public class WebPush
   }
 
   @SuppressWarnings("unchecked")
-  public static void subscribe(HttpSession http, Object subscription)
+  public static void subscribe(WebSession http, Object subscription)
   {
-    String issSubId = (String) http.getAttribute(Portal.SessionAccountID);
+    String issSubId = (String) http.getAttribute(Aether.SessionAccountID);
     if (issSubId == null || !(subscription instanceof Map)) return;
     Map<String, Object> sub = (Map<String, Object>) subscription;
     Map<String, Object> keys = sub.get("keys") instanceof Map ? (Map<String, Object>) sub.get("keys") : null;

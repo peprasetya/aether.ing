@@ -6,17 +6,17 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.stream.Collectors;
 
-import ing.aether.Portal;
+import ing.aether.Aether;
 import ing.aether.data.FileItem;
 import ing.aether.data.FileProvider;
 import ing.aether.data.FileProviderRegistry;
 import ing.aether.data.GoogleDriveProvider;
 import ing.aether.data.PathMap;
-import jakarta.servlet.http.HttpSession;
+import ing.aether.web.WebSession;
 
 public class AITools
 {
-  private static String getWorkingDirectoryName(HttpSession session, String workingDir)
+  private static String getWorkingDirectoryName(WebSession session, String workingDir)
   {
     if (workingDir == null || workingDir.isEmpty()) return "";
     // Cached per working directory: this is called once per listed item, and resolving it
@@ -45,7 +45,7 @@ public class AITools
     return fallback;
   }
 
-  private static String ensureFullPath(HttpSession session, String pathStr)
+  private static String ensureFullPath(WebSession session, String pathStr)
   {
     if (pathStr == null || pathStr.isEmpty()) return pathStr;
 
@@ -78,7 +78,7 @@ public class AITools
   }
 
   // True when the current working directory lives on an SSH provider (enables runCommand/terminal)
-  public static boolean isSshWorkingDir(HttpSession session)
+  public static boolean isSshWorkingDir(WebSession session)
   {
     String workingDir = (String) session.getAttribute("workingDirectory");
     if (workingDir == null || workingDir.isEmpty()) return false;
@@ -90,7 +90,7 @@ public class AITools
   }
 
   // Run a shell command in the working directory on the remote SSH host; returns exit code plus capped output
-  public static String runCommand(HttpSession session, String command, Integer timeoutSec) throws Exception
+  public static String runCommand(WebSession session, String command, Integer timeoutSec) throws Exception
   {
     if (command == null || command.trim().isEmpty()) return "Error: no command given.";
     String workingDir = (String) session.getAttribute("workingDirectory");
@@ -102,7 +102,7 @@ public class AITools
     return ((ing.aether.data.SshFileProvider) provider).exec(pm.getSuffix(), command, timeout, 10240);
   }
 
-  public static String readFile(HttpSession session, String pathStr) throws Exception
+  public static String readFile(WebSession session, String pathStr) throws Exception
   {
     String fullPath = ensureFullPath(session, pathStr);
     PathMap path = new PathMap("/read/" + fullPath, session);
@@ -133,7 +133,7 @@ public class AITools
     }
   }
 
-  public static void writeFile(HttpSession session, String pathStr, String content) throws Exception
+  public static void writeFile(WebSession session, String pathStr, String content) throws Exception
   {
     String fullPath = ensureFullPath(session, pathStr);
     PathMap path = new PathMap("/save/" + fullPath, session);
@@ -158,7 +158,7 @@ public class AITools
     }
   }
 
-  public static String patchFile(HttpSession session, String pathStr, String oldText, String newText) throws Exception
+  public static String patchFile(WebSession session, String pathStr, String oldText, String newText) throws Exception
   {
     Map<String, Object> edit = new HashMap<>();
     edit.put("old_text", oldText);
@@ -166,7 +166,7 @@ public class AITools
     return patchFile(session, pathStr, Collections.singletonList(edit));
   }
 
-  public static String patchFile(HttpSession session, String pathStr, List<Map<String, Object>> edits) throws Exception
+  public static String patchFile(WebSession session, String pathStr, List<Map<String, Object>> edits) throws Exception
   {
     if (edits == null || edits.isEmpty()) throw new Exception("No edits provided.");
     String currentContent = readFile(session, pathStr);
@@ -198,17 +198,17 @@ public class AITools
   }
 
   // Public view of the session-aware path resolution so permission requests can carry the real target path
-  public static String resolveFullPath(HttpSession session, String pathStr)
+  public static String resolveFullPath(WebSession session, String pathStr)
   {
     return ensureFullPath(session, pathStr);
   }
 
-  public static void createFile(HttpSession session, String pathStr, String content) throws Exception
+  public static void createFile(WebSession session, String pathStr, String content) throws Exception
   {
     writeFile(session, pathStr, content);
   }
 
-  public static void deleteFile(HttpSession session, String pathStr) throws Exception
+  public static void deleteFile(WebSession session, String pathStr) throws Exception
   {
     String fullPath = ensureFullPath(session, pathStr);
     PathMap path = new PathMap("/files/" + fullPath, session);
@@ -217,7 +217,7 @@ public class AITools
     provider.delete(path.getSuffix(), false);
   }
 
-  public static void mkdir(HttpSession session, String pathStr) throws Exception
+  public static void mkdir(WebSession session, String pathStr) throws Exception
   {
     String fullPath = ensureFullPath(session, pathStr);
     PathMap path = new PathMap("/files/" + fullPath, session);
@@ -226,7 +226,7 @@ public class AITools
     provider.mkdir(path.getSuffix());
   }
 
-  public static void renameFile(HttpSession session, String pathStr, String newName) throws Exception
+  public static void renameFile(WebSession session, String pathStr, String newName) throws Exception
   {
     // A rename never changes directory (that's move) — reject anything that could escape the parent
     if (newName == null || newName.trim().isEmpty() || newName.contains("/") || newName.contains("\\") || newName.contains("..")) throw new Exception("Invalid new name: " + newName);
@@ -237,7 +237,7 @@ public class AITools
     provider.rename(path.getSuffix(), newName.trim());
   }
 
-  public static void moveFile(HttpSession session, String pathStr, String destStr) throws Exception
+  public static void moveFile(WebSession session, String pathStr, String destStr) throws Exception
   {
     String fullPath = ensureFullPath(session, pathStr);
     PathMap path = new PathMap("/files/" + fullPath, session);
@@ -255,7 +255,7 @@ public class AITools
     provider.move(path.getSuffix(), destPath.getSuffix());
   }
 
-  public static void copyFile(HttpSession session, String pathStr, String destStr) throws Exception
+  public static void copyFile(WebSession session, String pathStr, String destStr) throws Exception
   {
     String fullPath = ensureFullPath(session, pathStr);
     PathMap path = new PathMap("/files/" + fullPath, session);
@@ -271,7 +271,7 @@ public class AITools
     provider.copy(path.getSuffix(), destPath.getSuffix());
   }
 
-  public static boolean exists(HttpSession session, String pathStr)
+  public static boolean exists(WebSession session, String pathStr)
   {
     try
     {
@@ -282,7 +282,7 @@ public class AITools
     } catch (Exception e) { return false; }
   }
 
-  public static String resolveRelativePath(HttpSession session, String pathStr)
+  public static String resolveRelativePath(WebSession session, String pathStr)
   {
     if (pathStr == null || pathStr.isEmpty()) return pathStr;
     
@@ -330,7 +330,7 @@ public class AITools
     } catch (Exception e) { return pathStr; }
   }
 
-  public static List<Map<String, Object>> listFiles(HttpSession session, String pathStr) throws Exception
+  public static List<Map<String, Object>> listFiles(WebSession session, String pathStr) throws Exception
   {
     String fullPath = ensureFullPath(session, pathStr);
     PathMap path = new PathMap("/tree/" + fullPath, session);
@@ -347,17 +347,17 @@ public class AITools
   }
 
   // Dependency/build trees are noise for the AI context and each directory costs a provider round-trip
-  private static final Set<String> SKIP_DIRS = Set.of("node_modules", "venv", ".venv", "env", "__pycache__", "site-packages", ".git", "target", "build", "dist");
+  public static final Set<String> SKIP_DIRS = Set.of("node_modules", "venv", ".venv", "env", "__pycache__", "site-packages", ".git", "target", "build", "dist");
   private static final int MAX_WALK_ENTRIES = 400;
 
-  public static List<String> listAllFiles(HttpSession session, String pathStr) throws Exception
+  public static List<String> listAllFiles(WebSession session, String pathStr) throws Exception
   {
     List<String> results = new ArrayList<>();
     walk(session, pathStr, results, 0);
     return results;
   }
 
-  private static void walk(HttpSession session, String pathStr, List<String> results, int depth) throws Exception
+  private static void walk(WebSession session, String pathStr, List<String> results, int depth) throws Exception
   {
     if (depth > 5 || results.size() >= MAX_WALK_ENTRIES) return;
     List<Map<String, Object>> items = listFiles(session, pathStr);
@@ -375,7 +375,7 @@ public class AITools
     }
   }
 
-  public static List<Map<String, Object>> grepSearch(HttpSession session, String rootPath, String pattern) throws Exception
+  public static List<Map<String, Object>> grepSearch(WebSession session, String rootPath, String pattern) throws Exception
   {
     List<String> allFiles = listAllFiles(session, rootPath);
     List<Map<String, Object>> matches = new ArrayList<>();
@@ -407,7 +407,7 @@ public class AITools
     return matches;
   }
 
-  public static void ensureProjectFiles(HttpSession session, String workingDir)
+  public static void ensureProjectFiles(WebSession session, String workingDir)
   {
     if (workingDir == null || workingDir.isEmpty()) return;
     
@@ -441,15 +441,15 @@ public class AITools
     }
   }
 
-  private static final org.eclipse.jetty.util.ajax.JSON searchJson = new org.eclipse.jetty.util.ajax.JSON();
+  private static final ing.aether.tools.JSON searchJson = new ing.aether.tools.JSON();
 
   public static String webSearch(String query) throws Exception
   {
-    Object[] searchArr = Portal.getProperties("SearchKey");
+    Object[] searchArr = Aether.getProperties("SearchKey");
     String apiKey = (searchArr != null && searchArr.length > 0) ? (String) searchArr[0] : null;
     if (apiKey == null || apiKey.isEmpty()) return "Web search is not configured: an admin must set the search provider and API key in Settings.";
 
-    Object[] provArr = Portal.getProperties("SearchProvider");
+    Object[] provArr = Aether.getProperties("SearchProvider");
     String provider = (provArr != null && provArr.length > 0) ? (String) provArr[0] : "brave";
     return "tavily".equals(provider) ? tavilySearch(apiKey, query) : braveSearch(apiKey, query);
   }
@@ -465,7 +465,7 @@ public class AITools
     conn.setRequestProperty("Accept", "application/json");
     conn.setRequestProperty("X-Subscription-Token", apiKey);
 
-    Map<String, Object> root = (Map<String, Object>) searchJson.parse(new org.eclipse.jetty.util.ajax.JSON.ReaderSource(new java.io.StringReader(readSearchResponse(conn))));
+    Map<String, Object> root = (Map<String, Object>) searchJson.parse(new ing.aether.tools.JSON.ReaderSource(new java.io.StringReader(readSearchResponse(conn))));
     Map<String, Object> web = root.get("web") instanceof Map ? (Map<String, Object>) root.get("web") : null;
     Object[] results = (web != null && web.get("results") instanceof Object[]) ? (Object[]) web.get("results") : null;
     return formatSearchResults(query, null, results, "description");
@@ -489,7 +489,7 @@ public class AITools
     req.put("include_answer", true);
     try (OutputStream os = conn.getOutputStream()) { os.write(searchJson.toJSON(req).getBytes(StandardCharsets.UTF_8)); }
 
-    Map<String, Object> root = (Map<String, Object>) searchJson.parse(new org.eclipse.jetty.util.ajax.JSON.ReaderSource(new java.io.StringReader(readSearchResponse(conn))));
+    Map<String, Object> root = (Map<String, Object>) searchJson.parse(new ing.aether.tools.JSON.ReaderSource(new java.io.StringReader(readSearchResponse(conn))));
     String answer = root.get("answer") instanceof String ? (String) root.get("answer") : null;
     Object[] results = root.get("results") instanceof Object[] ? (Object[]) root.get("results") : null;
     return formatSearchResults(query, answer, results, "content");

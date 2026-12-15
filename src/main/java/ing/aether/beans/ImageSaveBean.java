@@ -10,7 +10,7 @@ import ing.aether.tools.ai.ImageWorker;
 
 // Binary writes from the image viewer: layer PNGs, merged exports and the "<image>.layers.json"
 // sidecar, sent as multipart. Anything that is not an image or a sidecar is refused
-@CommandRegister(value=ImageSaveBean.COMMAND, accessType=1, createSession=true, preventCache=true)
+@CommandRegister(value=ImageSaveBean.COMMAND, accessType=1, createSession=true, preventCache=true, postOnly=true)
 public class ImageSaveBean extends BeanObject
 {
   public static final String COMMAND = "imagesave";

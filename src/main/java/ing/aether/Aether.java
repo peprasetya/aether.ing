@@ -1,0 +1,201 @@
+package ing.aether;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileReader;
+import java.io.FileWriter;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+
+import ing.aether.beans.BeanObject;
+import ing.aether.tools.JSON;
+import ing.aether.web.Resources;
+import ing.aether.web.SessionStore;
+
+/**
+ * The application itself, with nothing of a servlet container in it: the server configuration (aether.json in
+ * the working directory), the names of the session attributes and configuration keys, and start and stop.
+ * Whoever hosts Aether calls start once and stop once: Portal inside a servlet container, the launcher when
+ * Aether runs alone.
+ */
+public class Aether
+{
+  private static final String jsonFile="aether.json";
+  public static final String version="0.2";
+
+  public static final String SessionEmail="LoginEmail";
+  public static final String SessionAccountID="LoginID";
+  // Which OpenID provider this session signed in with; only 'G' implies a Drive grant
+  public static final String SessionLoginProvider="LoginProvider";
+  public static final String SessionData="LoginData";
+  public static final String SessionAdmin="Admin";
+  public static final String SessionMonitor="HardwareMonitoring";
+  public static final String MediaList="media";
+  public static final String ID="id";
+  public static final String Progress="progress";
+  public static final String Update="last";
+  public static final String PropAdmin="Administrators";
+  public static final String PropAuth="Authentication";
+  public static final String PropOllamaUrl="OllamaUrl";
+  public static final String PropApiKey="ApiKey";
+  public static final String PropLlmProviders="LlmProviders";
+  public static final String PropInternalModel="InternalModel";
+  public static final String PropAllowedUsers="AllowedUsers";
+  public static final String PropModelFilters="ModelFilters";
+  public static final String ROOTFOLDER="root";
+  public static final String MULTIPART_FORMDATA_TYPE = "multipart/form-data";
+  public static final String DEFAULT_TYPE = "text/html; charset=utf-8";
+
+  private static Map<String, Object> data=new HashMap<>();
+  private static final JSON json = new JSON();
+  private static Resources resources;
+  private static boolean started=false;
+
+  public static Object[] getProperties(String key)
+  {
+    return (Object[])data.get(key);
+  }
+  
+  public static void setProperties(String key, Object[] value)
+  {
+    data.put(key,value);
+    saveData();
+  }
+
+  @SuppressWarnings("unchecked")
+  public static Map<String, Object> getProperty(String key)
+  {
+    return (Map<String, Object>)data.get(key);
+  }
+  
+  public static void setProperty(String key, Map<String, Object> value)
+  {
+    data.put(key,value);
+    saveData();
+  }
+
+  @SuppressWarnings("unchecked")
+  public static void reloadProperty()
+  {
+    try
+    {
+      File file=new File(jsonFile);
+      if (file.exists())
+      {
+        try (Reader reader=new FileReader(file, StandardCharsets.UTF_8))
+        {
+          data=(Map<String, Object>)json.parse(new JSON.ReaderSource(reader));
+          ing.aether.data.ProviderManager.initialize();
+        }
+      }
+    }catch (IOException e)
+    {
+      e.printStackTrace(System.out);
+    }
+  }
+
+  private static void saveData()
+  {
+    try
+    {
+      try (FileWriter file=new FileWriter(jsonFile, StandardCharsets.UTF_8))
+      {
+        file.write(json.toJSON(data));
+        file.flush();
+        ing.aether.data.ProviderManager.initialize();
+      }
+    }catch (IOException e)
+    {
+      System.out.println(e.getMessage());
+    }
+  }
+
+  // The files inside the web application (agents, pages, scripts)
+  public static Resources resources()
+  {
+    return resources;
+  }
+
+  public static synchronized void start(Resources webResources)
+  {
+    if (started) return;
+    started=true;
+    resources=webResources;
+    // The server's key first: everything below reads or writes encrypted files
+    SessionTracker.init();
+    registerCommands();
+    ing.aether.tools.ai.AgentWorker.loadAgents(resources);
+    // Runs interrupted by the previous shutdown come back as parked, resumable runs
+    ing.aether.tools.ai.run.RunManager.init();
+    SessionStore.start();
+    System.out.println("Aether Initialize, version: "+version);
+  }
+
+  public static synchronized void stop()
+  {
+    if (!started) return;
+    started=false;
+    // Logins are written while the user data is still in memory
+    SessionStore.stop();
+    SessionTracker.shutdown();
+  }
+
+  // The request handlers: every class of ing.aether.beans that carries @CommandRegister. Their names come from
+  // beans.list, which build.sh writes; without it (classes compiled by an IDE into a folder) the folder is read
+  private static void registerCommands()
+  {
+    Set<String> names=new HashSet<>();
+    try (InputStream in=BeanObject.class.getResourceAsStream("beans.list"))
+    {
+      if (in!=null)
+      {
+        BufferedReader reader=new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+        for (String line=reader.readLine();line!=null;line=reader.readLine()) if (!line.trim().isEmpty()) names.add(line.trim());
+      }
+    }catch (IOException e)
+    {
+      System.out.println("WARN: beans.list not readable: "+e.getMessage());
+    }
+    if (names.isEmpty())
+    {
+      java.net.URL own=BeanObject.class.getResource("BeanObject.class");
+      if (own!=null && "file".equals(own.getProtocol()))
+      {
+        try
+        {
+          String[] files=new File(own.toURI()).getParentFile().list();
+          if (files!=null) for (String file:files) if (file.endsWith(".class") && file.indexOf('$')<0) names.add(file.substring(0,file.length()-6));
+        }catch (Exception e)
+        {
+          System.out.println("WARN: beans folder not readable: "+e.getMessage());
+        }
+      }
+    }
+    names.add("BeanObject");
+    int registered=0;
+    for (String name:names)
+    {
+      try
+      {
+        Class<?> beanClass=Class.forName("ing.aether.beans."+name);
+        if (!BeanObject.class.isAssignableFrom(beanClass)) continue;
+        for (CommandRegister annotation:beanClass.getAnnotationsByType(CommandRegister.class))
+        {
+          Command.register(annotation.value(),beanClass,annotation.accessType(),annotation.createSession(),annotation.preventCache(),annotation.postOnly());
+          registered++;
+        }
+      }catch (ClassNotFoundException|LinkageError e)
+      {
+        System.out.println("WARN: request handler "+name+" not loaded: "+e);
+      }
+    }
+    if (registered==0) System.out.println("ERROR: no request handlers found: every page will show the welcome screen");
+  }
+}

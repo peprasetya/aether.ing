@@ -19,12 +19,12 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import javax.imageio.ImageIO;
 
-import org.eclipse.jetty.util.ajax.JSON;
+import ing.aether.tools.JSON;
 
 import ing.aether.data.FileProvider;
 import ing.aether.data.PathMap;
 import ing.aether.socket.AetherWebSocket;
-import jakarta.servlet.http.HttpSession;
+import ing.aether.web.WebSession;
 
 /**
  * AI image generation and editing against an OpenAI-compatible images endpoint (hemera / sd.cpp),
@@ -44,7 +44,10 @@ public class ImageWorker
   private static final JSON json = new JSON();
   private static final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
   // sd.cpp on the 8060S iGPU runs 1024x1024 at 20 steps for roughly nine minutes
-  private static final Duration IMAGE_TIMEOUT = Duration.ofMinutes(30);
+  // Longer than the model server's own limit: hemera gives up after two stalls of 15 minutes each and then says why
+  private static final Duration IMAGE_TIMEOUT = Duration.ofMinutes(40);
+  // From this long, or twice the estimate, the user is told the wait is not normal
+  private static final long QUIET_AFTER_SECONDS = 300;
   private static final int VISION_MAX_SIDE = 768;
 
   // Seconds per (step x megapixel), per image model: seeded from a measured hemera run (52s for
@@ -110,7 +113,7 @@ public class ImageWorker
 
   // ---------- byte I/O through PathMap, which enforces provider ownership ----------
 
-  public static byte[] readBytes(HttpSession session, String fullPath) throws Exception
+  public static byte[] readBytes(WebSession session, String fullPath) throws Exception
   {
     PathMap pm = new PathMap("/read/" + fullPath, session);
     FileProvider provider = pm.getProvider();
@@ -121,7 +124,7 @@ public class ImageWorker
     }
   }
 
-  public static void writeBytes(HttpSession session, String fullPath, byte[] data) throws Exception
+  public static void writeBytes(WebSession session, String fullPath, byte[] data) throws Exception
   {
     PathMap pm = new PathMap("/save/" + fullPath, session);
     FileProvider provider = pm.getProvider();
@@ -135,7 +138,7 @@ public class ImageWorker
   // ---------- sidecar ----------
 
   @SuppressWarnings("unchecked")
-  public static Map<String, Object> loadSidecar(HttpSession session, String imagePath)
+  public static Map<String, Object> loadSidecar(WebSession session, String imagePath)
   {
     String sidecarPath = imagePath + SIDECAR_SUFFIX;
     if (!AITools.exists(session, sidecarPath)) return null;
@@ -151,7 +154,7 @@ public class ImageWorker
   }
 
   // The implicit one-layer document of an image that was never layered; null when ImageIO cannot read it
-  public static Map<String, Object> defaultSidecar(HttpSession session, String imagePath)
+  public static Map<String, Object> defaultSidecar(WebSession session, String imagePath)
   {
     try
     {
@@ -175,7 +178,7 @@ public class ImageWorker
     } catch (Exception e) { return null; }
   }
 
-  public static Map<String, Object> sidecarOrDefault(HttpSession session, String imagePath)
+  public static Map<String, Object> sidecarOrDefault(WebSession session, String imagePath)
   {
     Map<String, Object> doc = loadSidecar(session, imagePath);
     return doc != null ? doc : defaultSidecar(session, imagePath);
@@ -202,7 +205,7 @@ public class ImageWorker
 
   // ---------- composing ----------
 
-  public static BufferedImage readImage(HttpSession session, String fullPath) throws Exception
+  public static BufferedImage readImage(WebSession session, String fullPath) throws Exception
   {
     if (!READABLE_EXT.contains(ext(fullPath))) throw new Exception(nameOf(fullPath) + " is " + ext(fullPath).toUpperCase() + ", which the server cannot decode; open it in the viewer once so it is converted to PNG.");
     BufferedImage img = ImageIO.read(new ByteArrayInputStream(readBytes(session, fullPath)));
@@ -211,7 +214,7 @@ public class ImageWorker
   }
 
   // Visible layers, bottom to top, onto a transparent canvas of the document size
-  public static BufferedImage compose(HttpSession session, String imagePath, Map<String, Object> doc) throws Exception
+  public static BufferedImage compose(WebSession session, String imagePath, Map<String, Object> doc) throws Exception
   {
     int w = asInt(doc.get("width"), 0);
     int h = asInt(doc.get("height"), 0);
@@ -247,7 +250,7 @@ public class ImageWorker
   }
 
   // Small flattened JPEG of the open canvas for a vision-capable chat model; null when there is nothing to show
-  public static String canvasDataUrl(HttpSession session, String imagePath)
+  public static String canvasDataUrl(WebSession session, String imagePath)
   {
     try
     {
@@ -263,7 +266,7 @@ public class ImageWorker
 
   // Images the user ticked in the explorer, in order, plus the open image (first) when it is not ticked.
   // The open image stands for its flattened canvas. Chat vision, edit inputs and the context text all use this order
-  public static List<String> inputImages(HttpSession session)
+  public static List<String> inputImages(WebSession session)
   {
     List<String> out = new ArrayList<>();
     String open = (String) session.getAttribute("lastFilePath");
@@ -279,7 +282,7 @@ public class ImageWorker
 
   // "@portrait.jpg" in a prompt becomes "image N", the number the model is given (see inputImages). Longest names
   // first so "@a.png" cannot eat the start of "@a.png.bak". An unknown @name is left untouched
-  public static String resolveMentions(HttpSession session, String text)
+  public static String resolveMentions(WebSession session, String text)
   {
     if (text == null || text.indexOf('@') < 0) return text;
     List<String> inputs = inputImages(session);
@@ -291,7 +294,7 @@ public class ImageWorker
   }
 
   // One input picture as PNG bytes: the flattened canvas for the open image, the file itself otherwise
-  public static byte[] inputPng(HttpSession session, String path) throws Exception
+  public static byte[] inputPng(WebSession session, String path) throws Exception
   {
     if (path.equals(session.getAttribute("lastFilePath")))
     {
@@ -303,17 +306,40 @@ public class ImageWorker
 
   // "Image 2", a file name or a full path, resolved against inputImages; a null or empty name is the first input.
   // Returns null when there is no such picture
-  public static String resolveInput(HttpSession session, String name)
+  public static String resolveInput(WebSession session, String name)
   {
     List<String> inputs = inputImages(session);
     if (name == null || name.trim().isEmpty()) return inputs.isEmpty() ? null : inputs.get(0);
     String n = name.trim();
     for (int i = 0; i < inputs.size(); i++) if (n.equals(inputs.get(i)) || n.equals(nameOf(inputs.get(i))) || n.equalsIgnoreCase("image " + (i + 1))) return inputs.get(i);
-    return null;
+    return addInput(session, n);
+  }
+
+  // A picture the AI names by its project path although the user did not tick it: it joins this turn's inputs as
+  // the next "Image N", so the chat model, the prompt and the image tools keep agreeing on the numbers.
+  // Returns null when the path is no readable image
+  @SuppressWarnings("unchecked")
+  public static String addInput(WebSession session, String name)
+  {
+    if (name == null || name.trim().isEmpty()) return null;
+    String full = AITools.resolveFullPath(session, name.trim());
+    if (!isImagePath(full)) return null;
+    try
+    {
+      readImage(session, full);
+    } catch (Exception e)
+    {
+      return null;
+    }
+    Object cf = session.getAttribute("turnContextFiles");
+    List<String> list = cf instanceof List ? new ArrayList<>((List<String>) cf) : new ArrayList<>();
+    if (!list.contains(full)) list.add(full);
+    session.setAttribute("turnContextFiles", list);
+    return full;
   }
 
   // Downscaled JPEG data URL of one input image: the canvas for the open image, the file otherwise
-  public static String inputDataUrl(HttpSession session, String path)
+  public static String inputDataUrl(WebSession session, String path)
   {
     if (path.equals(session.getAttribute("lastFilePath"))) return canvasDataUrl(session, path);
     try
@@ -352,7 +378,7 @@ public class ImageWorker
   }
 
   // Plain-text view of the open image for the model's context turn: it cannot read pixels as text
-  public static String describe(HttpSession session, String imagePath, String relativePath)
+  public static String describe(WebSession session, String imagePath, String relativePath)
   {
     Map<String, Object> doc = sidecarOrDefault(session, imagePath);
     StringBuilder sb = new StringBuilder();
@@ -428,7 +454,7 @@ public class ImageWorker
    * directory when no image is open. Blocks for the whole run; a user stop (cancel) ends it with
    * InterruptedException.
    */
-  public static Map<String, Object> run(HttpSession session, String httpSessionId, String imageModel, Map<String, Object> params) throws Exception
+  public static Map<String, Object> run(WebSession session, String httpSessionId, String imageModel, Map<String, Object> params) throws Exception
   {
     LlmProviders.Target target = LlmProviders.resolve(imageModel);
     if (imageModel == null || imageModel.isEmpty() || target == null || !LlmProviders.KindImage.equals(LlmProviders.modelKind(imageModel)))
@@ -486,7 +512,7 @@ public class ImageWorker
     byte[] png;
     try
     {
-      png = callImages(target, "edit".equals(mode) ? "edits" : "generations", body, requestId);
+      png = callImages(target, "edit".equals(mode) ? "edits" : "generations", body, requestId, httpSessionId, est);
     } finally
     {
       activeRequests.remove(httpSessionId, active);
@@ -541,7 +567,7 @@ public class ImageWorker
     return out;
   }
 
-  private static List<byte[]> editInputs(HttpSession session, String imagePath, Map<String, Object> doc, Map<String, Object> params) throws Exception
+  private static List<byte[]> editInputs(WebSession session, String imagePath, Map<String, Object> doc, Map<String, Object> params) throws Exception
   {
     String source = params.get("source") == null ? "canvas" : params.get("source").toString();
     List<byte[]> inputs = new ArrayList<>();
@@ -564,7 +590,9 @@ public class ImageWorker
         // Not a layer: a ticked file may be named by its file name or path, or as "Image N"
         String file = null;
         for (int i = 0; i < checked.size(); i++) if (n.equals(checked.get(i)) || n.equals(nameOf(checked.get(i))) || n.equalsIgnoreCase("image " + (i + 1))) { file = checked.get(i); break; }
-        if (file == null) throw new Exception("No layer or ticked image named \"" + n + "\". Layers: " + layerNames(all) + ". Ticked images: " + checked.size());
+        // Or any image file of the project, by its path
+        if (file == null) file = addInput(session, n);
+        if (file == null) throw new Exception("No layer, ticked image or project image named \"" + n + "\". Layers: " + layerNames(all) + ". Ticked images: " + checked.size() + ". Use listFiles to find image files.");
         inputs.add(toPng(file.equals(imagePath) ? compose(session, imagePath, doc) : readImage(session, file)));
       }
       return inputs;
@@ -620,13 +648,13 @@ public class ImageWorker
   }
 
   @SuppressWarnings("unchecked")
-  private static byte[] callImages(LlmProviders.Target target, String endpoint, Map<String, Object> body, String requestId) throws Exception
+  private static byte[] callImages(LlmProviders.Target target, String endpoint, Map<String, Object> body, String requestId, String httpSessionId, long estimateSec) throws Exception
   {
     HttpRequest.Builder b = HttpRequest.newBuilder().uri(URI.create(target.url + "/v1/images/" + endpoint)).timeout(IMAGE_TIMEOUT).header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(json.toJSON(body)));
     if (!target.apiKey.isEmpty()) b.header("Authorization", "Bearer " + target.apiKey);
     // Hemera keys its cancel route on this id; other OpenAI-compatible servers ignore the header
     b.header("X-Hemera-Request-Id", requestId);
-    HttpResponse<String> resp = httpClient.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    HttpResponse<String> resp = awaitImage(httpClient.sendAsync(b.build(), HttpResponse.BodyHandlers.ofString()), httpSessionId, estimateSec);
     String text = resp.body() == null ? "" : resp.body();
     // Our own cancel: surface it as a stop, never as an error card
     if (resp.statusCode() == 409 && text.contains("was cancelled")) throw new InterruptedException("image request cancelled");
@@ -639,9 +667,38 @@ public class ImageWorker
     return Base64.getDecoder().decode((String) b64);
   }
 
+  // The server says nothing until the image is ready, not even that it restarted a hung ComfyUI and tried again
+  // (only its own log shows that). So a wait far beyond the estimate is reported, and repeated for devices that come back
+  private static HttpResponse<String> awaitImage(java.util.concurrent.CompletableFuture<HttpResponse<String>> pending, String httpSessionId, long estimateSec) throws Exception
+  {
+    long start = System.currentTimeMillis();
+    while (true)
+    {
+      try
+      {
+        return pending.get(30, java.util.concurrent.TimeUnit.SECONDS);
+      }
+      catch (java.util.concurrent.TimeoutException e)
+      {
+        long waited = (System.currentTimeMillis() - start) / 1000;
+        if (waited > Math.max(QUIET_AFTER_SECONDS, estimateSec * 2)) AgentWorker.sendStatus(httpSessionId, "image", "No image after " + formatDuration(waited) + ": the image server may be stuck. A hung ComfyUI is restarted by itself after 15 minutes without progress. Stop cancels");
+      }
+      catch (InterruptedException e)
+      {
+        pending.cancel(true);
+        throw e;
+      }
+      catch (java.util.concurrent.ExecutionException e)
+      {
+        if (e.getCause() instanceof Exception) throw (Exception) e.getCause();
+        throw e;
+      }
+    }
+  }
+
   // New result layer on top, centred and shrunk to fit the canvas; re-read under the lock so a
   // concurrent viewer autosave is extended rather than overwritten
-  private static Map<String, Object> appendLayer(HttpSession session, String imagePath, String fileName, String name, int w, int h) throws Exception
+  private static Map<String, Object> appendLayer(WebSession session, String imagePath, String fileName, String name, int w, int h) throws Exception
   {
     String sidecarPath = imagePath + SIDECAR_SUFFIX;
     ReentrantLock lock = sidecarLock(sidecarPath);

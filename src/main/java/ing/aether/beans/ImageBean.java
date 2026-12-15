@@ -10,7 +10,7 @@ import ing.aether.tools.ai.ImageWorker;
 // Raw image bytes for the viewer and chat thumbnails. PathMap enforces provider ownership exactly as
 // for "read"; a non-image path gets an empty text/plain body instead of the application page
 @CommandRegister(value=ImageBean.COMMAND, accessType=1, createSession=true, preventCache=true)
-public class ImageBean extends BeanObject
+public class ImageBean extends BeanObject implements ing.aether.web.DirectContent
 {
   public static final String COMMAND = "image";
 
@@ -30,6 +30,13 @@ public class ImageBean extends BeanObject
     subPath = sp;
   }
 
+  @Override
+  public boolean acceptsRanges()
+  {
+    return false;
+  }
+
+  @Override
   public void writeTo(OutputStream out) throws Exception
   {
     if (provider == null) return;

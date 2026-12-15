@@ -1,24 +1,18 @@
 package ing.aether.tools.ai.run;
 
-import java.lang.reflect.InvocationHandler;
-import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
-import ing.aether.Portal;
+import ing.aether.Aether;
 import ing.aether.SessionTracker;
-import jakarta.servlet.ServletContext;
-import jakarta.servlet.http.HttpSession;
+import ing.aether.web.WebSession;
 
 // A detached, never-expiring session owned by one agent run. It snapshots the browser session's
 // attributes when the run starts (identity, working directory, open file, chat state), so AITools,
 // PathMap, FileProviderRegistry and the whole AgentWorker loop run unchanged without a live browser
 // session behind them. getId() is the run id: every AetherWebSocket.sendToSession(runId, ...) is
 // therefore routed into the run's event log and fanned out to all of the owner's devices.
-// Exposed as a dynamic proxy: the build compiles against an older Servlet API than the container
-// runs, so implementing HttpSession directly would pin the wrong interface version.
-public class RunSession implements InvocationHandler
+public class RunSession implements WebSession
 {
   // Chat state the browser sessions viewing the same chat must see too (reload renders from them)
   private static final Set<String> SHARED_CHAT_ATTRS = new HashSet<>(Arrays.asList("chatHistory", "todoList"));
@@ -26,37 +20,35 @@ public class RunSession implements InvocationHandler
   private final String runId;
   private final long created = System.currentTimeMillis();
   private final Map<String, Object> attributes = new ConcurrentHashMap<>();
-  private final ServletContext context;
-  private final HttpSession proxy;
 
-  public RunSession(String runId, HttpSession origin)
+  public RunSession(String runId, WebSession origin)
   {
     this.runId = runId;
-    this.context = origin != null ? origin.getServletContext() : null;
     if (origin != null) for (Enumeration<String> names = origin.getAttributeNames(); names.hasMoreElements();)
     {
       String name = names.nextElement();
       Object value = origin.getAttribute(name);
       if (value != null) attributes.put(name, value);
     }
-    this.proxy = (HttpSession) Proxy.newProxyInstance(HttpSession.class.getClassLoader(), new Class<?>[] { HttpSession.class }, this);
   }
 
-  public HttpSession asHttpSession()
+  public WebSession asHttpSession()
   {
-    return proxy;
+    return this;
   }
 
   public String getIssSubId()
   {
-    return (String) attributes.get(Portal.SessionAccountID);
+    return (String) attributes.get(Aether.SessionAccountID);
   }
 
+  @Override
   public Object getAttribute(String name)
   {
     return name == null ? null : attributes.get(name);
   }
 
+  @Override
   public void setAttribute(String name, Object value)
   {
     if (name == null) return;
@@ -72,6 +64,7 @@ public class RunSession implements InvocationHandler
     if ("bufferedPath".equals(name)) propagateSaveBaseline((String) value);
   }
 
+  @Override
   public void removeAttribute(String name)
   {
     if (name == null) return;
@@ -80,34 +73,50 @@ public class RunSession implements InvocationHandler
   }
 
   @Override
-  public Object invoke(Object self, Method method, Object[] args)
+  public String getId()
   {
-    switch (method.getName())
-    {
-      case "getId": return runId;
-      case "getAttribute": case "getValue": return getAttribute((String) args[0]);
-      case "setAttribute": case "putValue": setAttribute((String) args[0], args[1]); return null;
-      case "removeAttribute": case "removeValue": removeAttribute((String) args[0]); return null;
-      case "getAttributeNames": return Collections.enumeration(new ArrayList<>(attributes.keySet()));
-      case "getValueNames": return attributes.keySet().toArray(new String[0]);
-      case "getCreationTime": return created;
-      case "getLastAccessedTime": return System.currentTimeMillis();
-      case "getServletContext": return context;
-      case "getMaxInactiveInterval": return -1;
-      case "isNew": return false;
-      case "hashCode": return System.identityHashCode(self);
-      case "equals": return self == args[0];
-      case "toString": return "RunSession[" + runId + "]";
-      default: return defaultValue(method.getReturnType()); // setMaxInactiveInterval, invalidate, ...
-    }
+    return runId;
   }
 
-  private static Object defaultValue(Class<?> type)
+  @Override
+  public Enumeration<String> getAttributeNames()
   {
-    if (type == boolean.class) return false;
-    if (type == int.class) return 0;
-    if (type == long.class) return 0L;
-    return null;
+    return Collections.enumeration(new ArrayList<>(attributes.keySet()));
+  }
+
+  @Override
+  public long getCreationTime()
+  {
+    return created;
+  }
+
+  @Override
+  public long getLastAccessedTime()
+  {
+    return System.currentTimeMillis();
+  }
+
+  // A run's session never expires and cannot be ended from outside
+  @Override
+  public int getMaxInactiveInterval()
+  {
+    return -1;
+  }
+
+  @Override
+  public void setMaxInactiveInterval(int seconds)
+  {
+  }
+
+  @Override
+  public void invalidate()
+  {
+  }
+
+  @Override
+  public String toString()
+  {
+    return "RunSession[" + runId + "]";
   }
 
   private void propagateToViewers(String name, Object value)
@@ -115,7 +124,7 @@ public class RunSession implements InvocationHandler
     String chatId = (String) attributes.get("currentChatSessionId");
     String wd = (String) attributes.get("workingDirectory");
     if (chatId == null) return;
-    for (HttpSession s : SessionTracker.sessionsOf(getIssSubId()))
+    for (WebSession s : SessionTracker.sessionsOf(getIssSubId()))
     {
       try
       {
@@ -132,7 +141,7 @@ public class RunSession implements InvocationHandler
   {
     Object content = attributes.get("bufferedContent");
     if (path == null || content == null) return;
-    for (HttpSession s : SessionTracker.sessionsOf(getIssSubId()))
+    for (WebSession s : SessionTracker.sessionsOf(getIssSubId()))
     {
       try
       {

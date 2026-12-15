@@ -2,8 +2,8 @@ package ing.aether.data;
 
 import java.util.Set;
 import java.util.Collections;
-import jakarta.servlet.http.HttpSession;
-import ing.aether.Portal;
+import ing.aether.web.WebSession;
+import ing.aether.Aether;
 import ing.aether.SessionTracker;
 
 /**
@@ -14,16 +14,16 @@ public class FileProviderRegistry
   /**
    * Registers a provider for the current session's user.
    */
-  public static void register(HttpSession session, String name, FileProvider provider) 
+  public static void register(WebSession session, String name, FileProvider provider) 
   {
-    String issSubId = (String) session.getAttribute(Portal.SessionAccountID);
+    String issSubId = (String) session.getAttribute(Aether.SessionAccountID);
     if (issSubId != null) SessionTracker.registerProvider(issSubId, name, provider);
   }
 
   /**
    * Unregisters a provider for the current session's user.
    */
-  public static void unregister(HttpSession session, String name) 
+  public static void unregister(WebSession session, String name) 
   {
     // Not explicitly implemented in SessionTracker yet, but we could add if needed
   }
@@ -31,9 +31,9 @@ public class FileProviderRegistry
   /**
    * Retrieves a provider by name for the current session's user.
    */
-  public static FileProvider getProvider(HttpSession session, String name) 
+  public static FileProvider getProvider(WebSession session, String name) 
   {
-    String issSubId = (String) session.getAttribute(Portal.SessionAccountID);
+    String issSubId = (String) session.getAttribute(Aether.SessionAccountID);
     return (issSubId != null) ? (FileProvider) SessionTracker.getProvider(issSubId, name) : null;
   }
   
@@ -48,18 +48,18 @@ public class FileProviderRegistry
   /**
    * Returns all registered provider names for the current session's user.
    */
-  public static Set<String> getProviderNames(HttpSession session) 
+  public static Set<String> getProviderNames(WebSession session) 
   {
-    String issSubId = (String) session.getAttribute(Portal.SessionAccountID);
+    String issSubId = (String) session.getAttribute(Aether.SessionAccountID);
     return (issSubId != null) ? SessionTracker.getProviderNames(issSubId) : Collections.emptySet();
   }
   
   /**
    * Clears all providers for the current session's user.
    */
-  public static void clear(HttpSession session)
+  public static void clear(WebSession session)
   {
-    String issSubId = (String) session.getAttribute(Portal.SessionAccountID);
+    String issSubId = (String) session.getAttribute(Aether.SessionAccountID);
     if (issSubId != null) SessionTracker.clearProviders(issSubId);
   }
 }

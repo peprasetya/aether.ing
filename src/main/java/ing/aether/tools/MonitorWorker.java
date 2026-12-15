@@ -5,7 +5,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.regex.*;
 import ing.aether.socket.AetherWebSocket;
-import jakarta.servlet.http.HttpSession;
+import ing.aether.web.WebSession;
 
 public class MonitorWorker
 {
@@ -13,7 +13,7 @@ public class MonitorWorker
   private static final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2);
   private static final Map<String, long[]> prevCpuTicks = new ConcurrentHashMap<>();
 
-  public static synchronized void start(HttpSession session)
+  public static synchronized void start(WebSession session)
   {
     String sessionId = session.getId();
     if (tasks.containsKey(sessionId)) return;
@@ -48,7 +48,7 @@ public class MonitorWorker
     tasks.put(sessionId, task);
   }
 
-  public static synchronized void stop(HttpSession session)
+  public static synchronized void stop(WebSession session)
   {
     String sessionId = session.getId();
     System.out.println("MonitorWorker: Stopping monitoring for session " + sessionId);

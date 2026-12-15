@@ -4,7 +4,7 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.Map;
-import org.eclipse.jetty.util.ajax.JSON;
+import ing.aether.tools.JSON;
 
 public class Drive
 {
@@ -42,6 +42,17 @@ public class Drive
     return token.httpGet(APIDrive+"files?pageSize="+pageSize+"&fields=nextPageToken,files("+fileMeta+")&supportsAllDrives=true&includeItemsFromAllDrives=true"+(pageToken==null?"":"&pageToken="+pageToken)+(query==null?"":"&q="+Token.encode(query)));
   }
 
+  // Change feed: a position to start from, then everything that changed after it (TreeWatcher)
+  public String changesStartToken()
+  {
+    return token.httpGet(APIDrive+"changes/startPageToken?supportsAllDrives=true");
+  }
+
+  public String changes(String pageToken)
+  {
+    return token.httpGet(APIDrive+"changes?pageToken="+Token.encode(pageToken)+"&pageSize=1000&includeRemoved=true&supportsAllDrives=true&includeItemsFromAllDrives=true&fields=nextPageToken,newStartPageToken,changes(fileId,removed,file(parents))");
+  }
+
   public String listDrives(String pageToken)
   {
     return token.httpGet(APIDrive+"drives?pageSize=100&fields=nextPageToken,drives(id,name)"+(pageToken==null?"":"&pageToken="+pageToken));
@@ -63,7 +74,7 @@ public class Drive
     String res = createFile(name, mimeType, parentId);
     if (res == null) return null;
     try {
-        Map<String, Object> map = (Map<String, Object>) json.parse(new org.eclipse.jetty.util.ajax.JSON.ReaderSource(new java.io.StringReader(res)));
+        Map<String, Object> map = (Map<String, Object>) json.parse(new ing.aether.tools.JSON.ReaderSource(new java.io.StringReader(res)));
         String id = (String) map.get("id");
         if (id != null && content != null) {
             upload(id, content, mimeType);

@@ -83,6 +83,26 @@
     </div>
 
     <div class="settings-section">
+      <h3>Dropbox App</h3>
+      <p class="admin-note">Lets users connect their Dropbox as storage. Register an app at dropbox.com/developers, give it the redirect URI <code>https://&lt;this host&gt;/authdropbox</code> and the permissions <code>account_info.read</code>, <code>files.metadata.read</code>, <code>files.content.read</code> and <code>files.content.write</code>, then enter its key and secret here.<%=bean.isDropboxReady() ? " A key and a secret are set." : ""%></p>
+      <form action="/setting" method="post" class="formtable" onsubmit="return ajaxSubmit('setting', this, false)">
+        <input type="hidden" name="action" value="saveDropbox" />
+        <input type="hidden" name="ajaxcall" value="1" />
+        <div class="form-field">
+          <label for="dropboxkey">App key:</label>
+          <input type="text" id="dropboxkey" name="dropboxkey" class="input-field" value="<%=ing.aether.web.AjaxText.html(bean.getDropboxkey())%>" />
+        </div>
+        <div class="form-field">
+          <label for="dropboxsecret">App secret:</label>
+          <input type="password" id="dropboxsecret" name="dropboxsecret" class="input-field" autocomplete="new-password" placeholder="<%=bean.isDropboxReady() ? "(set; leave empty to keep it)" : ""%>" />
+        </div>
+        <div class="form-field">
+          <button type="submit" class="button btn-primary">Save Dropbox App</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="settings-section">
       <h3>Administrators</h3>
       <ul class="settings-list">
 <%

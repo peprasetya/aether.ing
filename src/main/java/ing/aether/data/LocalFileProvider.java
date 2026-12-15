@@ -184,7 +184,7 @@ public class LocalFileProvider implements FileProvider
     {
       String name = item.getName().toLowerCase();
       if (name.endsWith(".mp4") || name.endsWith(".m4v") || name.endsWith(".mkv") || name.endsWith(".avi")) return "/images/video-x-generic.svg";
-      if (name.endsWith(".mp3") || name.endsWith(".wav") || name.endsWith(".ogg") || name.endsWith(".flac")) return "/images/audio-x-generic.svg";
+      if (ing.aether.tools.ai.MediaWorker.isAudioPath(name)) return "/images/audio-x-generic.svg";
       if (name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png") || name.endsWith(".gif") || name.endsWith(".svg")) return "/images/image-x-generic.svg";
       if (name.endsWith(".zip") || name.endsWith(".tar") || name.endsWith(".gz") || name.endsWith(".7z")) return "/images/package-x-generic.svg";
       return "/images/text-x-generic.svg";
@@ -228,6 +228,42 @@ public class LocalFileProvider implements FileProvider
   @Override
   public boolean isReadOnly() {return false;}
 
+  // Java's watch service for the explorer: each watched folder is registered on first sight and dropped when it
+  // is no longer watched; a folder whose key collected events since the last call has changed
+  @Override
+  @SuppressWarnings("unchecked")
+  public Set<String> changedFolders(Set<String> folders, Map<String, Object> state) throws Exception
+  {
+    WatchService service = (WatchService) state.get("service");
+    if (service == null)
+    {
+      service = FileSystems.getDefault().newWatchService();
+      state.put("service", service);
+      state.put("keys", new HashMap<String, WatchKey>());
+    }
+    Map<String, WatchKey> keys = (Map<String, WatchKey>) state.get("keys");
+    for (Iterator<Map.Entry<String, WatchKey>> it = keys.entrySet().iterator(); it.hasNext();)
+    {
+      Map.Entry<String, WatchKey> e = it.next();
+      if (folders.contains(e.getKey())) continue;
+      e.getValue().cancel();
+      it.remove();
+    }
+    for (String folder : folders)
+    {
+      if (keys.containsKey(folder)) continue;
+      File dir = resolve(folder);
+      if (dir.isDirectory()) keys.put(folder, dir.toPath().register(service, StandardWatchEventKinds.ENTRY_CREATE, StandardWatchEventKinds.ENTRY_DELETE));
+    }
+    Set<String> changed = new HashSet<>();
+    for (Map.Entry<String, WatchKey> e : keys.entrySet())
+    {
+      if (!e.getValue().pollEvents().isEmpty()) changed.add(e.getKey());
+      e.getValue().reset();
+    }
+    return changed;
+  }
+
   private File resolve(String path)
   {
     File root = new File(rootPath);
@@ -253,6 +289,7 @@ public class LocalFileProvider implements FileProvider
     FileItem item = new FileItem(file.getName(), file.getAbsolutePath(), subPath, type);
     item.setSize(file.length());
     item.setProviderId(providerId);
+    item.setAttribute("lastModified", file.lastModified());
     // Simple MIME type detection by extension
     String name = file.getName().toLowerCase();
     if (name.endsWith(".java")) item.setMimeType("text/x-java");

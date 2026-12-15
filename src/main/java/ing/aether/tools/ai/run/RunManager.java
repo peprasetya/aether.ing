@@ -6,16 +6,16 @@ import java.util.concurrent.*;
 
 import javax.crypto.SecretKey;
 
-import org.eclipse.jetty.util.ajax.JSON;
+import ing.aether.tools.JSON;
 
-import ing.aether.Portal;
+import ing.aether.Aether;
 import ing.aether.SessionTracker;
 import ing.aether.data.Agent;
 import ing.aether.socket.AetherWebSocket;
 import ing.aether.tools.VibedCrypto;
 import ing.aether.tools.ai.AgentWorker;
-import jakarta.servlet.http.HttpSession;
-import jakarta.websocket.Session;
+import ing.aether.web.WebSession;
+import ing.aether.web.WebSocket;
 
 // Owns every agent run: start, steer, cancel, resume, decisions, the encrypted event log, fan-out of run
 // events to all devices of the owner, replay for devices that attach mid-run, and the crash registry that
@@ -26,6 +26,8 @@ public class RunManager
   // targets an older release, so they are looked up reflectively with a cached pool as fallback
   public static final ExecutorService AI_EXECUTOR = newExecutor();
   private static final JSON json = new JSON();
+  // Set for good when this webapp stops: threads ending late must not change what shutdown saved
+  private static volatile boolean shuttingDown = false;
 
   private static final Map<String, AgentRun> runs = new ConcurrentHashMap<>();
   private static final Map<String, SynchronousQueue<Map<String, Object>>> decisionQueues = new ConcurrentHashMap<>();
@@ -76,9 +78,12 @@ public class RunManager
 
   public static void shutdown()
   {
+    shuttingDown = true;
+    List<AgentRun> parked = new ArrayList<>();
     for (AgentRun run : runs.values())
     {
       if (!run.isActive()) continue;
+      parked.add(run);
       run.state = AgentRun.PARKED;
       run.stopReason = "interrupted";
       if (run.log != null)
@@ -89,9 +94,17 @@ public class RunManager
     }
     persistRegistry();
     housekeeping.shutdownNow();
+    // A hot redeploy keeps this JVM: without this the old classes' threads work on unseen, with no providers left, on
+    // the GPU too, and whatever they make is lost. The run comes back parked and can be resumed
+    for (AgentRun run : parked)
+    {
+      try { AgentWorker.interruptProcessing(run.runId); }
+      catch (Exception e) { System.out.println("WARN: run " + run.runId + " not stopped: " + e.getMessage()); }
+    }
+    AI_EXECUTOR.shutdownNow();
   }
 
-  public static HttpSession getRunSession(String runId)
+  public static WebSession getRunSession(String runId)
   {
     AgentRun run = runId != null ? runs.get(runId) : null;
     return run != null && run.session != null ? run.session.asHttpSession() : null;
@@ -126,12 +139,12 @@ public class RunManager
     return null;
   }
 
-  public static AgentRun activeRunForSession(HttpSession http)
+  public static AgentRun activeRunForSession(WebSession http)
   {
     if (http == null) return null;
     try
     {
-      return activeRunFor((String) http.getAttribute(Portal.SessionAccountID), (String) http.getAttribute("workingDirectory"), (String) http.getAttribute("currentChatSessionId"));
+      return activeRunFor((String) http.getAttribute(Aether.SessionAccountID), (String) http.getAttribute("workingDirectory"), (String) http.getAttribute("currentChatSessionId"));
     }
     catch (IllegalStateException e) { return null; }
   }
@@ -156,9 +169,9 @@ public class RunManager
 
   // Entry point for a "chat" message: a new run, or a steer into the run already working on this chat
   @SuppressWarnings("unchecked")
-  public static void handleChat(HttpSession http, String clientId, Map<String, Object> data, List<String> contextFiles)
+  public static void handleChat(WebSession http, String clientId, Map<String, Object> data, List<String> contextFiles)
   {
-    String issSubId = (String) http.getAttribute(Portal.SessionAccountID);
+    String issSubId = (String) http.getAttribute(Aether.SessionAccountID);
     if (issSubId == null)
     {
       AetherWebSocket.notify(http.getId(), "Please sign in to use the AI assistant.");
@@ -201,6 +214,9 @@ public class RunManager
     if (data.get("model3d_model_id") instanceof String && !((String) data.get("model3d_model_id")).isEmpty()) http.setAttribute("model3dModel", data.get("model3d_model_id"));
     if (data.get("video_params") instanceof Map) http.setAttribute("videoParams", data.get("video_params"));
     if (data.get("model3d_params") instanceof Map) http.setAttribute("model3dParams", data.get("model3d_params"));
+    // Audio agents: the speech model and the pane's voice, language and format
+    if (data.get("audio_model_id") instanceof String && !((String) data.get("audio_model_id")).isEmpty()) http.setAttribute("audioModel", data.get("audio_model_id"));
+    if (data.get("audio_params") instanceof Map) http.setAttribute("audioParams", data.get("audio_params"));
     // The character picked in the chat pane; every message restates it, so an empty value is the narrator
     if (data.get("character") instanceof String && !((String) data.get("character")).trim().isEmpty()) http.setAttribute("turnCharacter", ((String) data.get("character")).trim());
     else http.removeAttribute("turnCharacter");
@@ -232,7 +248,7 @@ public class RunManager
 
     final String sel = (String) data.get("selected_text");
     final String term = (String) data.get("terminal_output");
-    final HttpSession rs = run.session.asHttpSession();
+    final WebSession rs = run.session.asHttpSession();
     AI_EXECUTOR.submit(() ->
     {
       try { AgentWorker.process(rs, agentRef, modelId, thinking, contextFiles, msg, sel, term); }
@@ -244,10 +260,10 @@ public class RunManager
     });
   }
 
-  private static AgentRun newRun(HttpSession http, String issSubId, String wd, String chatId)
+  private static AgentRun newRun(WebSession http, String issSubId, String wd, String chatId)
   {
     String runId = UUID.randomUUID().toString();
-    AgentRun run = new AgentRun(runId, issSubId, (String) http.getAttribute(Portal.SessionEmail), wd, System.currentTimeMillis());
+    AgentRun run = new AgentRun(runId, issSubId, (String) http.getAttribute(Aether.SessionEmail), wd, System.currentTimeMillis());
     run.chatSessionId = chatId;
     try { run.log = RunEventLog.open(issSubId, runId); }
     catch (Exception e)
@@ -264,7 +280,7 @@ public class RunManager
 
   // Detached session + history list that knows its log position; shared with the browsers viewing the chat
   @SuppressWarnings("unchecked")
-  private static void attachSession(AgentRun run, HttpSession http)
+  private static void attachSession(AgentRun run, WebSession http)
   {
     RunSession rs = new RunSession(run.runId, http);
     List<Map<String, Object>> h = (List<Map<String, Object>>) http.getAttribute("chatHistory");
@@ -393,9 +409,9 @@ public class RunManager
   }
 
   // Continue a run interrupted by a server restart on the same chat and log
-  public static boolean resume(String runId, HttpSession http)
+  public static boolean resume(String runId, WebSession http)
   {
-    String issSubId = (String) http.getAttribute(Portal.SessionAccountID);
+    String issSubId = (String) http.getAttribute(Aether.SessionAccountID);
     AgentRun run = getOwned(runId, issSubId);
     if (run == null || !AgentRun.PARKED.equals(run.state)) return false;
     if (run.workingDir != null && !run.workingDir.equals(http.getAttribute("workingDirectory")))
@@ -411,7 +427,7 @@ public class RunManager
     setState(run, AgentRun.WORKING, null);
     String msg = "▶️ Resume: the server restarted while you were working on this task. Re-check the todo list and the files to find the current state, then continue with the remaining work.";
     emit(run.runId, userMessage(msg, null, false), true);
-    final HttpSession rs = run.session.asHttpSession();
+    final WebSession rs = run.session.asHttpSession();
     AI_EXECUTOR.submit(() ->
     {
       try { AgentWorker.process(rs, run.agentId, run.model, run.thinkingMode, null, msg, null, null); }
@@ -467,7 +483,7 @@ public class RunManager
   public static boolean emit(String runId, Object data, boolean buffer)
   {
     AgentRun run = runs.get(runId);
-    if (run == null || !(data instanceof Map)) return false;
+    if (run == null || shuttingDown || !(data instanceof Map)) return false;
     Map<String, Object> evt = new HashMap<>((Map<String, Object>) data);
     String type = String.valueOf(evt.get("type"));
     evt.put("runId", runId);
@@ -494,7 +510,7 @@ public class RunManager
 
   private static void trackState(AgentRun run, String type, Map<String, Object> evt)
   {
-    if (run.isTerminal()) return;
+    if (run.isTerminal() || shuttingDown) return;
     if (WAITING.contains(type))
     {
       run.pendingRequest = evt;
@@ -529,7 +545,7 @@ public class RunManager
 
   public static void setState(AgentRun run, String state, String reason)
   {
-    if (run.isTerminal()) return;
+    if (run.isTerminal() || shuttingDown) return;
     String previous = run.state;
     run.state = state;
     run.stopReason = reason;
@@ -550,7 +566,7 @@ public class RunManager
   // Push to the phone only when none of the user's screens shows Aether right now
   private static void notifyAway(AgentRun run)
   {
-    for (Session s : AetherWebSocket.socketsOfUser(run.issSubId)) if (AetherWebSocket.isVisible(s)) return;
+    for (WebSocket s : AetherWebSocket.socketsOfUser(run.issSubId)) if (AetherWebSocket.isVisible(s)) return;
     String title;
     if (AgentRun.WAITING_INPUT.equals(run.state)) title = "Aether needs your input";
     else if (AgentRun.COMPLETED.equals(run.state)) title = "Aether task finished";
@@ -559,7 +575,7 @@ public class RunManager
     ing.aether.tools.push.WebPush.notifyUser(run.issSubId, run.email, title, run.objective, "/run/" + run.runId, run.runId);
   }
 
-  private static boolean views(HttpSession hs, AgentRun run)
+  private static boolean views(WebSession hs, AgentRun run)
   {
     if (hs == null || run.chatSessionId == null) return false;
     try
@@ -575,7 +591,7 @@ public class RunManager
   {
     String text = json.toJSON(evt);
     boolean delivered = false;
-    for (Session s : AetherWebSocket.socketsOfUser(run.issSubId))
+    for (WebSocket s : AetherWebSocket.socketsOfUser(run.issSubId))
     {
       if (!allDevices && !views(AetherWebSocket.httpSessionOf(s), run)) continue;
       if (AetherWebSocket.sendRaw(s, text)) delivered = true;
@@ -586,7 +602,7 @@ public class RunManager
   public static void broadcastRunUpdate(AgentRun run)
   {
     Map<String, Object> summary = run.summary();
-    for (Session s : AetherWebSocket.socketsOfUser(run.issSubId))
+    for (WebSocket s : AetherWebSocket.socketsOfUser(run.issSubId))
     {
       Map<String, Object> msg = new HashMap<>();
       msg.put("type", "run_update");
@@ -599,12 +615,12 @@ public class RunManager
   // A socket (re)connects or its browser switched chat: send the run list, then bring the viewed run
   // up to date — replay from the device's cursor, or a history snapshot plus the events after it
   @SuppressWarnings("unchecked")
-  public static void attach(Session socket, Map<String, Object> cursors)
+  public static void attach(WebSocket socket, Map<String, Object> cursors)
   {
-    HttpSession hs = AetherWebSocket.httpSessionOf(socket);
+    WebSession hs = AetherWebSocket.httpSessionOf(socket);
     if (hs == null) return;
     String issSubId;
-    try { issSubId = (String) hs.getAttribute(Portal.SessionAccountID); } catch (IllegalStateException e) { return; }
+    try { issSubId = (String) hs.getAttribute(Aether.SessionAccountID); } catch (IllegalStateException e) { return; }
     if (issSubId == null) return;
 
     Map<String, Object> list = new HashMap<>();
@@ -627,14 +643,14 @@ public class RunManager
     AetherWebSocket.sendRaw(socket, json.toJSON(view));
   }
 
-  public static void viewChanged(HttpSession http)
+  public static void viewChanged(WebSession http)
   {
     if (http == null) return;
-    for (Session s : AetherWebSocket.socketsOfHttpSession(http.getId())) attach(s, null);
+    for (WebSocket s : AetherWebSocket.socketsOfHttpSession(http.getId())) attach(s, null);
   }
 
   @SuppressWarnings("unchecked")
-  private static void snapshot(Session socket, AgentRun run)
+  private static void snapshot(WebSocket socket, AgentRun run)
   {
     RunSession rs = run.session;
     if (rs == null) return;
@@ -660,7 +676,7 @@ public class RunManager
     replay(socket, run, from);
   }
 
-  private static void replay(Session socket, AgentRun run, long afterSeq)
+  private static void replay(WebSocket socket, AgentRun run, long afterSeq)
   {
     if (run.log == null) return;
     for (Map<String, Object> evt : run.log.read(afterSeq))

@@ -12,7 +12,7 @@ import ing.aether.tools.ai.MediaWorker;
 // "read". Byte ranges are honoured because a <video> element seeks with them (Safari refuses to play
 // without); any other path gets an empty text/plain body instead of the application page
 @CommandRegister(value=MediaBean.COMMAND, accessType=1, createSession=true, preventCache=true)
-public class MediaBean extends BeanObject
+public class MediaBean extends BeanObject implements ing.aether.web.DirectContent
 {
   public static final String COMMAND = "media";
   // An open-ended range ("bytes=0-") is answered in pieces: the player asks for the next one itself
@@ -75,6 +75,13 @@ public class MediaBean extends BeanObject
     return provider != null && provider.supportsRandomAccess();
   }
 
+  @Override
+  public boolean acceptsRanges()
+  {
+    return isRandomAccess();
+  }
+
+  @Override
   public void writeTo(OutputStream out) throws Exception
   {
     if (provider == null) return;

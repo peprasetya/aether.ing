@@ -10,7 +10,7 @@ import java.util.*;
 
 import javax.crypto.SecretKey;
 
-import org.eclipse.jetty.util.ajax.JSON;
+import ing.aether.tools.JSON;
 
 import ing.aether.tools.VibedCrypto;
 

@@ -39,7 +39,11 @@
     String pname = String.valueOf(p.get("name"));
 %>
         <li>
+<% if ("dropbox".equals(p.get("type"))) { %>
+          <span><code>dropbox</code> <%=ing.aether.web.AjaxText.html(pname)%> &mdash; <%=ing.aether.web.AjaxText.html(p.get("account"))%><%=bean.isDropboxConnected(pname) ? "" : " &middot; <b>not connected: connect it again below under the same name</b>"%></span>
+<% } else { %>
           <span><code><%=p.get("type")%></code> <%=pname%> &mdash; <%=p.get("user")%>@<%=p.get("host")%>:<%=p.get("port")%></span>
+<% } %>
           <button type="button" class="remove-btn" onclick="makeRequest('provider', 'action=removeProvider&value=<%=java.net.URLEncoder.encode(pname, "UTF-8")%>', false)">Remove</button>
         </li>
 <%
@@ -47,6 +51,22 @@
 %>
       </ul>
     </div>
+
+<% if (bean.isDropboxReady()) { %>
+    <div class="settings-section">
+      <h3>Connect Dropbox</h3>
+      <form action="/authdropbox" method="post" class="formtable">
+        <div class="form-field">
+          <label for="dropboxname">Name:</label>
+          <input type="text" id="dropboxname" name="dropboxname" class="input-field" value="Dropbox" maxlength="32" required />
+          <p class="admin-note">You are sent to Dropbox to allow the connection and come back here. Aether keeps the permission encrypted on the server, never your Dropbox password.</p>
+        </div>
+        <div class="form-field">
+          <button type="submit" class="button btn-primary">Connect Dropbox</button>
+        </div>
+      </form>
+    </div>
+<% } %>
 
     <div class="settings-section">
       <h3>Add Provider</h3>

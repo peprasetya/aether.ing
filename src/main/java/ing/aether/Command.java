@@ -10,11 +10,13 @@ public class Command
 
   private static final HashMap<String,Command> commands=new HashMap<String,Command>();
 
-  public static void register(String command,Class<?> beanClass,int accessType,boolean createSession,boolean preventCache)
+  public static void register(String command,Class<?> beanClass,int accessType,boolean createSession,boolean preventCache,boolean postOnly)
   {
     if (command!=null&&!command.isEmpty()&&beanClass!=null)
     {
-      commands.put(command, new Command(command, beanClass, accessType, createSession, preventCache));
+      Command registered=new Command(command, beanClass, accessType, createSession, preventCache);
+      registered.postOnly=postOnly;
+      commands.put(command, registered);
       System.out.println("  -> Registered command '" + command + "' to bean " + beanClass.getSimpleName());
     }
   }
@@ -26,6 +28,7 @@ public class Command
   private int accessType;
   private boolean createSession=true;
   private boolean preventCache=true;
+  private boolean postOnly=false;
   
   private Command(String command,Class<?> bean,int accessType,boolean createSession,boolean preventCache)
   {
@@ -41,4 +44,5 @@ public class Command
   public int getAccessType(){return accessType;}
   public boolean isCreateSession() {return createSession;}
   public boolean isPreventCache() {return preventCache;}
+  public boolean isPostOnly() {return postOnly;}
 }

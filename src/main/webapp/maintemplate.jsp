@@ -8,15 +8,16 @@
 <link rel="apple-touch-icon" href="/images/Aether.ing.png">
 <title>aether.ing</title>
 <%
-  java.io.File cssFile = new java.io.File(application.getRealPath("/maintemplate.css"));
-  java.io.File jsFile = new java.io.File(application.getRealPath("/scriptlib.js"));
+  // The files' times in the address: a browser fetches them again only after they changed
+  long cssTime = ing.aether.Aether.resources().lastModified("/maintemplate.css");
+  long jsTime = ing.aether.Aether.resources().lastModified("/scriptlib.js");
 %>
-<link rel="stylesheet" href="/maintemplate.css?<%=cssFile.lastModified()%>">
+<link rel="stylesheet" href="/maintemplate.css?<%=cssTime%>">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/codemirror.min.css">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/addon/hint/show-hint.min.css">
 <%-- three.js for the 3D viewer: only fetched when a .glb is first opened (see ensureModelViewer) --%>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
-<script src="/scriptlib.js?<%=jsFile.lastModified()%>"></script>
+<script src="/scriptlib.js?<%=jsTime%>"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/codemirror.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/addon/hint/show-hint.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/mode/javascript/javascript.min.js"></script>
@@ -30,6 +31,8 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/mode/htmlembedded/htmlembedded.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/mode/php/php.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/mode/shell/shell.min.js"></script>
+<%-- CommonMark and GitHub's tables for the Markdown viewer --%>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/18.1.1/lib/marked.umd.min.js"></script>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/xterm/5.3.0/xterm.min.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xterm/5.3.0/xterm.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xterm-addon-fit/0.8.0/xterm-addon-fit.min.js"></script>
@@ -68,7 +71,7 @@
         <% if (bean.isAdmin()) { %>
         <div class="dropdown-item" onclick="showSettings()">Settings</div>
         <% 
-          Object[] auths = ing.aether.Portal.getProperties("Authentication");
+          Object[] auths = ing.aether.Aether.getProperties("Authentication");
           if (auths == null || auths.length == 0) { 
         %>
         <div class="dropdown-item" onclick="if(typeof showView === 'function')showView('browser');makeRequest('setup','')">System Setup</div>
@@ -96,6 +99,9 @@
         <button class="explorer-action-btn" onclick="showDialog('provider','')" title="Add Storage Provider" id="add-provider-btn">
           <svg viewBox="0 0 24 24"><path d="M20 13H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1v-6c0-.55-.45-1-1-1zM7 19c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zM20 3H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1V4c0-.55-.45-1-1-1zM7 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z"/></svg>
         </button>
+        <button class="explorer-action-btn" onclick="showDialog('mcp','')" title="MCP Servers (more tools for the AI)" id="mcp-servers-btn">
+          <svg viewBox="0 0 24 24"><path d="M16 7V3h-2v4h-4V3H8v4H6v6.5c0 1.9 1.3 3.6 3.2 4.2l.3.1V21h5v-3.2l.3-.1c1.9-.6 3.2-2.300 3.2-4.200V7h-2z"/></svg>
+        </button>
         <button class="explorer-action-btn" onclick="makeRequest('menu','')" title="Refresh Explorer">
           <svg viewBox="0 0 24 24"><path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
         </button>
@@ -113,6 +119,18 @@
         <span class="selection-clear" onclick="cancelMoveItem()" title="Cancel move">✕</span>
       </div>
     </div>
+    <%-- While the server works on a file operation: on Google Drive every file is its own call --%>
+    <div id="tree-busy" class="tree-busy hidden" role="status">
+      <span class="tree-busy-spinner"></span>
+      <span id="tree-busy-text" class="tree-busy-text"></span>
+    </div>
+    <%-- Ticked files go to the AI; this bar also moves or deletes them together --%>
+    <div id="tick-bar" class="tick-bar hidden">
+      <span id="tick-count" class="tick-count"></span>
+      <button type="button" class="p-btn" onclick="moveTickedFiles()" title="Then tap Paste in the header (working directory) or Paste here in a folder's ⋮ menu">Move</button>
+      <button type="button" class="p-btn" onclick="deleteTickedFiles()">Delete</button>
+      <button type="button" class="p-btn" onclick="untickAll()" title="Untick all">✕</button>
+    </div>
     <nav id="menu" class="file-list"></nav>
   </div>
 
@@ -125,15 +143,19 @@
       <button class="explorer-action-btn" onclick="toggleTerminal()" title="Terminal (SSH projects)" id="terminal-toggle-btn">
         <svg viewBox="0 0 24 24"><path d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H4V8h16v10zm-13.5-1l4-4-4-4L5 10.5 7.5 13 5 15.5 6.5 17zM12 17h6v-2h-6v2z"/></svg>
       </button>
-      <div class="edit-label">Edit</div>
+      <button class="p-btn md-tool-btn hidden" id="md-add-btn" onclick="showDocMedia()" title="Add an image, video or sound at the cursor">+ Media</button>
+      <button class="p-btn md-tool-btn hidden" id="md-toggle-btn" onclick="toggleMarkdownView()" title="Switch between the text and how it reads">View</button>
+      <div class="edit-label" id="edit-label">Edit</div>
     </div>
     <div id="panel"></div>
     <div id="editor-container" class="hidden"></div>
+    <div id="markdown-container" class="hidden"><div id="markdown-view" class="md-view"></div></div>
     <div id="image-container" class="hidden">
       <div class="image-toolbar">
         <button class="p-btn" onclick="imageZoom(0)" title="Fit to pane">Fit</button>
         <button class="p-btn" onclick="imageZoom(-1)" title="Zoom out">−</button>
         <button class="p-btn" onclick="imageZoom(1)" title="Zoom in">+</button>
+        <button class="p-btn image-mode-btn" id="image-mode-btn" onclick="setImageMode(imgMode === 'view' ? 'edit' : 'view')">✋ View</button>
         <button class="p-btn" onclick="document.getElementById('layer-upload').click()" title="Add an image from this device as a new layer">+ Layer</button>
         <input type="file" id="layer-upload" accept="image/*" class="hidden" onchange="uploadLayerFile(this)">
         <button class="p-btn" onclick="mergeLayers()" title="Save all visible layers as one new PNG">Merge ⇩</button>
@@ -151,6 +173,25 @@
         <span id="video-info" class="image-info"></span>
       </div>
       <div class="media-stage"><video id="video-player" controls playsinline preload="metadata"></video></div>
+    </div>
+    <div id="audio-container" class="hidden">
+      <div class="image-toolbar">
+        <label class="media-check"><input type="checkbox" onchange="toggleAudioLoop(this.checked)"> Loop</label>
+        <select id="audio-rate" class="model-view-mode" onchange="setAudioRate(this.value)" title="Playback speed">
+          <option value="0.75">0.75×</option>
+          <option value="1" selected>1×</option>
+          <option value="1.25">1.25×</option>
+          <option value="1.5">1.5×</option>
+          <option value="2">2×</option>
+        </select>
+        <button class="p-btn" onclick="cloneVoiceFromPlayer()" title="Clone a voice from this recording: 5–20 seconds of one person speaking naturally">🎙 Clone voice…</button>
+        <span id="audio-info" class="image-info"></span>
+      </div>
+      <div class="media-stage audio-stage">
+        <div id="audio-title" class="audio-title"></div>
+        <canvas id="audio-wave" class="audio-wave" title="Tap to jump there"></canvas>
+        <audio id="audio-player" controls preload="metadata"></audio>
+      </div>
     </div>
     <div id="model-container" class="hidden">
       <div class="image-toolbar">
@@ -227,16 +268,22 @@
         <div class="msg ai">Aether AI initialized.</div>
       </div>
       <div class="chat-controls">
+        <%-- Models and generation settings fold into one summary line, so the chat keeps its room on a phone --%>
+        <div id="ai-options" class="ai-options">
+        <button type="button" id="ai-options-toggle" class="ai-options-toggle" onclick="toggleAiOptions()" title="Models and settings">
+          <span class="ai-options-icon">⚙</span><span id="ai-options-summary" class="ai-options-summary">Options</span><span class="ai-options-caret">▾</span>
+        </button>
+        <div id="ai-options-body" class="ai-options-body">
         <div class="chat-selectors" id="ai-selectors">
-          <select id="model-select" class="model-select">
+          <select id="model-select" class="model-select" onchange="renderThinkingOptions()">
             <!-- Models will be populated here -->
           </select>
           <select id="image-model-select" class="model-select hidden" title="Image model"></select>
           <select id="thinking-mode" class="thinking-select">
-             <option value="off">Off</option>
-             <option value="low">Low</option>
-             <option value="medium">Medium</option>
-             <option value="high">High</option>
+             <option value="off">🧠 Thinking: off</option>
+             <option value="low">🧠 Thinking: low</option>
+             <option value="medium">🧠 Thinking: medium</option>
+             <option value="high">🧠 Thinking: high</option>
           </select>
         </div>
         <!-- Outside #ai-selectors on purpose: menu.jsp regenerates that block and would reset these choices -->
@@ -263,10 +310,32 @@
         <%-- Filled by renderMediaParams from the selected model's own parameter list --%>
         <div id="video-ai-controls" class="image-ai-controls hidden"></div>
         <div id="model3d-ai-controls" class="image-ai-controls hidden"></div>
+        <%-- The Audio Studio's voice settings; loadVoiceOptions fills the voices from the speech model's server --%>
+        <div id="audio-ai-controls" class="image-ai-controls hidden">
+          <select id="audio-voice-select" data-param="voice" title="A voice of the library on the speech model server"><option value="">🗣 Voice: default</option></select>
+          <button type="button" class="p-btn" onclick="showVoices()" title="The voice library: listen, clone a voice from a recording, delete">🎙 Voices…</button>
+          <input type="text" id="audio-instructions" data-param="instructions" class="media-text-field" placeholder="Describe a voice (with Voice: default)" title="Makes a voice up from a description, e.g. a warm young woman, calm and clear. Used only when Voice is default.">
+          <select id="audio-language" data-param="language" title="Language of the voice-over. Voice Over translates the typed text into it first; in the chat the AI writes the script in it">
+            <option value="">🌐 Language: as written</option>
+<% for (java.util.Map.Entry<String, String> l : ing.aether.tools.ai.AudioWorker.LANGUAGES.entrySet()) { %>
+            <option value="<%=l.getKey()%>">🌐 <%=l.getValue()%></option>
+<% } %>
+          </select>
+          <select id="audio-format" data-param="format" title="Audio format of the saved file">
+            <option value="mp3">Format: MP3</option>
+            <option value="wav">Format: WAV</option>
+            <option value="opus">Format: Opus</option>
+            <option value="aac">Format: AAC</option>
+            <option value="flac">Format: FLAC</option>
+          </select>
+          <label title="Speaking speed; only some speech models honour it">Speed <input type="number" id="audio-speed" data-param="speed" min="0.5" max="2" step="0.05" placeholder="1"></label>
+        </div>
         <%-- Outside #ai-selectors as well: menu.jsp regenerates that block --%>
         <div id="task-options" class="task-options hidden">
           <label title="The AI proposes a Definition of Done and a todo list; it starts working after you approve"><input type="checkbox" id="task-plan-gate" checked> Approve plan first</label>
           <select id="task-reviewer-select" class="model-select" title="Model that reviews the work before the task may finish"></select>
+        </div>
+        </div>
         </div>
         <div id="ai-status" class="ai-status hidden"></div>
         <div id="mention-popup" class="mention-popup hidden"></div>

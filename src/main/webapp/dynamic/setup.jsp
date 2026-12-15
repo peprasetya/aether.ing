@@ -5,7 +5,7 @@
         <% if (bean.isAdmin()) { %>
         <div class="dropdown-item" onclick="showSettings()">Settings</div>
         <% 
-          Object[] auths = ing.aether.Portal.getProperties(ing.aether.Portal.PropAuth);
+          Object[] auths = ing.aether.Aether.getProperties(ing.aether.Aether.PropAuth);
           if (auths == null || auths.length == 0) { 
         %>
         <div class="dropdown-item" onclick="if(typeof showView === 'function')showView('browser');makeRequest('setup','')">System Setup</div>

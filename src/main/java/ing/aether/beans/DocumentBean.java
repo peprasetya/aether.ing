@@ -5,7 +5,7 @@ import java.nio.file.*;
 import java.util.*;
 
 import ing.aether.CommandRegister;
-import ing.aether.Portal;
+import ing.aether.Aether;
 import ing.aether.SessionTracker;
 import ing.aether.data.FileProvider;
 import ing.aether.tools.ai.ImageWorker;
@@ -28,7 +28,7 @@ public class DocumentBean extends BeanObject
     return image;
   }
 
-  // "video" or "3d" when the opened file plays in a viewer instead of the text editor, else null
+  // "video", "audio" or "3d" when the opened file plays in a viewer instead of the text editor, else null
   public String getMedia()
   {
     return media;
@@ -100,11 +100,11 @@ public class DocumentBean extends BeanObject
           return;
         }
 
-        // Videos and 3D models open in their viewer, which streams the bytes itself (see MediaBean):
+        // Videos, audio and 3D models open in their viewer, which streams the bytes itself (see MediaBean):
         // nothing is read here and the text save buffer is left alone, as for images
         if (ing.aether.tools.ai.MediaWorker.isMediaPath(subPath))
         {
-          media = ing.aether.tools.ai.MediaWorker.isVideoPath(subPath) ? "video" : "3d";
+          media = ing.aether.tools.ai.MediaWorker.isVideoPath(subPath) ? "video" : ing.aether.tools.ai.MediaWorker.isAudioPath(subPath) ? "audio" : "3d";
           if (isAjaxCall()) contentType = "text/plain; charset=utf-8";
           return;
         }

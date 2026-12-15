@@ -10,9 +10,9 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
-import jakarta.servlet.http.HttpSession;
+import ing.aether.web.WebSession;
 
-import org.eclipse.jetty.util.ajax.JSON;
+import ing.aether.tools.JSON;
 
 import ing.aether.socket.AetherWebSocket;
 
@@ -29,6 +29,7 @@ public class MediaWorker
 
   private static final Set<String> VIDEO_EXT = Set.of("mp4", "m4v", "webm", "mov");
   private static final Set<String> MODEL_EXT = Set.of("glb");
+  private static final Set<String> AUDIO_EXT = Set.of("mp3", "wav", "ogg", "oga", "opus", "m4a", "aac", "flac");
   private static final long POLL_MS = 2000;
   private static final long MAX_JOB_MS = 4L * 3600 * 1000;
   private static final int MAX_POLL_FAILURES = 15;
@@ -50,9 +51,15 @@ public class MediaWorker
     return path != null && MODEL_EXT.contains(ImageWorker.ext(path));
   }
 
+  // Audio plays in the same media player; it is made by AudioWorker, not by a job here
+  public static boolean isAudioPath(String path)
+  {
+    return path != null && AUDIO_EXT.contains(ImageWorker.ext(path));
+  }
+
   public static boolean isMediaPath(String path)
   {
-    return isVideoPath(path) || is3dPath(path);
+    return isVideoPath(path) || is3dPath(path) || isAudioPath(path);
   }
 
   public static String mimeFor(String path)
@@ -63,6 +70,12 @@ public class MediaWorker
       case "webm": return "video/webm";
       case "mov": return "video/quicktime";
       case "glb": return "model/gltf-binary";
+      case "mp3": return "audio/mpeg";
+      case "wav": return "audio/wav";
+      case "ogg": case "oga": case "opus": return "audio/ogg";
+      case "m4a": return "audio/mp4";
+      case "aac": return "audio/aac";
+      case "flac": return "audio/flac";
       default: return "application/octet-stream";
     }
   }
@@ -82,7 +95,7 @@ public class MediaWorker
 
   // One job from start to saved file. Blocks for minutes (video, vertex-colour meshes) up to tens of minutes (PBR meshes)
   @SuppressWarnings("unchecked")
-  public static Map<String, Object> run(HttpSession session, String httpSessionId, String kind, String model, Map<String, Object> params) throws Exception
+  public static Map<String, Object> run(WebSession session, String httpSessionId, String kind, String model, Map<String, Object> params) throws Exception
   {
     boolean video = VIDEO.equals(kind);
     LlmProviders.Target target = LlmProviders.resolve(model);
@@ -161,6 +174,8 @@ public class MediaWorker
     try
     {
       int failures = 0;
+      long lastProgress = -1;
+      long lastChange = System.currentTimeMillis();
       String status = String.valueOf(job.get("status"));
       while ("queued".equals(status) || "in_progress".equals(status))
       {
@@ -205,7 +220,15 @@ public class MediaWorker
         long progress = Math.round(ImageWorker.asDouble(job.get("progress"), 0));
         Map<String, Object> extra = new HashMap<>();
         extra.put("progress", progress);
+        if (progress != lastProgress)
+        {
+          lastProgress = progress;
+          lastChange = System.currentTimeMillis();
+        }
+        long quietMinutes = (System.currentTimeMillis() - lastChange) / 60000;
         String label = "queued".equals(status) ? "Waiting for the GPU" : (video ? "Generating video" : "Building 3D model");
+        // The server restarts a hung ComfyUI by itself and says nothing about it: the user at least sees the silence
+        if ("in_progress".equals(status) && quietMinutes >= 5) label += " · no progress for " + quietMinutes + " min, a hung ComfyUI is restarted by itself after 15";
         AgentWorker.sendStatus(httpSessionId, "media", label + (("in_progress".equals(status)) ? " · " + progress + "%" : "") + " · " + target.model, extra);
       }
 
@@ -282,14 +305,14 @@ public class MediaWorker
   }
 
   // A picture named by the caller ("Image 2", a file name), or the first input when it is required and unnamed
-  private static String pictureFor(HttpSession session, Object named, boolean required) throws Exception
+  private static String pictureFor(WebSession session, Object named, boolean required) throws Exception
   {
     String name = named == null ? null : named.toString().trim();
     if (name != null && (name.isEmpty() || "none".equalsIgnoreCase(name) || "false".equalsIgnoreCase(name))) name = null;
     if (name == null) return required ? ImageWorker.resolveInput(session, null) : null;
     if ("true".equalsIgnoreCase(name)) return ImageWorker.resolveInput(session, null);
     String path = ImageWorker.resolveInput(session, name);
-    if (path == null) throw new Exception("No picture named \"" + name + "\" is open or ticked. Pictures available: " + ImageWorker.inputImages(session).size() + " (Image 1, Image 2, … in explorer order).");
+    if (path == null) throw new Exception("No picture named \"" + name + "\" is open, ticked or in the project. Pictures available: " + ImageWorker.inputImages(session).size() + " (Image 1, Image 2, … in explorer order); other project images can be named by their path (find them with listFiles).");
     return path;
   }
 
@@ -332,7 +355,7 @@ public class MediaWorker
     return new int[] { rw, rh };
   }
 
-  private static String dataUrl(HttpSession session, String path) throws Exception
+  private static String dataUrl(WebSession session, String path) throws Exception
   {
     return "data:image/png;base64," + Base64.getEncoder().encodeToString(ImageWorker.inputPng(session, path));
   }

@@ -15,6 +15,8 @@ public class Agent
   private boolean personality = true;
   private boolean video;
   private boolean model3d;
+  // Audio agents drive a speech model: voice-overs, the voice library and speech recognition (see AudioWorker)
+  private boolean audio;
   // "interactive" (a chat turn, the default) or "autonomous" (loops until its stop gates pass)
   private String behavior;
   // Default reviewer model ("Provider::model") for the stop gates; the run may override it
@@ -27,6 +29,8 @@ public class Agent
   private Map<String, Object> stopGates;
   // Autonomous agents: whether the plan needs the user's approval before execution (default for the run toggle)
   private Boolean planGate;
+  // Thinking level of the workers this agent delegates to, whatever the user picked for the agent itself
+  private String workerThinking;
 
   public String getId() { return id; }
   public void setId(String id) { this.id = id; }
@@ -45,6 +49,8 @@ public class Agent
   public void setVideo(boolean video) { this.video = video; }
   public boolean isModel3d() { return model3d; }
   public void setModel3d(boolean model3d) { this.model3d = model3d; }
+  public boolean isAudio() { return audio; }
+  public void setAudio(boolean audio) { this.audio = audio; }
   public boolean isPersonality() { return personality; }
   public void setPersonality(boolean personality) { this.personality = personality; }
   public void setImage(boolean image) { this.image = image; }
@@ -60,6 +66,8 @@ public class Agent
   public void setStopGates(Map<String, Object> stopGates) { this.stopGates = stopGates; }
   public Boolean getPlanGate() { return planGate; }
   public void setPlanGate(Boolean planGate) { this.planGate = planGate; }
+  public String getWorkerThinking() { return workerThinking; }
+  public void setWorkerThinking(String workerThinking) { this.workerThinking = workerThinking; }
 
   public boolean isAutonomous()
   {
