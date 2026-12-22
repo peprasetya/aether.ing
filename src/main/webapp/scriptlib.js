@@ -3435,7 +3435,7 @@ function createReceivingIndicator(model)
   div.className = 'msg ai receiving-toggle';
   div.style.cursor = 'pointer';
   const roleName = model || 'AI';
-  var metaHtml = '<div class="msg-meta"><span class="msg-role-time"><span class="msg-role">' + roleName + '</span><span class="msg-time">' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '</span></span></div>';
+  var metaHtml = '<div class="msg-meta"><span class="msg-role-time"><span class="msg-role">' + escapeHtml(roleName) + '</span><span class="msg-time">' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + '</span></span></div>';
   var contentDiv = document.createElement('div');
   contentDiv.className = 'msg-content';
   contentDiv.id = 'variants-receiving-content';
@@ -3580,8 +3580,18 @@ function appendToolCall(name, args, log, sub)
   div.style.opacity = '0.8';
   div.style.marginBottom = '5px';
   var toolLog = (sub ? '↳ ' : '') + (log || ('🛠️ Calling tool: ' + name));
-  div.innerHTML = '<div class="tool-header">' + toolLog + '</div>' +
-                  '<div class="tool-args" style="font-size:0.8em;opacity:0.8;margin-left:20px;">' + JSON.stringify(args) + '</div>';
+  // What the AI wrote (a file's content, a path, a command) is shown as text, never read as markup
+  var header = document.createElement('div');
+  header.className = 'tool-header';
+  header.textContent = toolLog;
+  var argsDiv = document.createElement('div');
+  argsDiv.className = 'tool-args';
+  argsDiv.style.fontSize = '0.8em';
+  argsDiv.style.opacity = '0.8';
+  argsDiv.style.marginLeft = '20px';
+  argsDiv.textContent = typeof args === 'string' ? args : JSON.stringify(args);
+  div.appendChild(header);
+  div.appendChild(argsDiv);
   history.appendChild(div);
   scrollToBottomIfWatching(history);
 }
@@ -3611,7 +3621,15 @@ function appendToolResult(name, result, isError, sub)
   div.style.borderRadius = '4px';
   div.style.opacity = '0.8';
   div.style.marginBottom = '10px';
-  div.innerHTML = '<div class="tool-res-header">' + (sub ? '↳ ' : '') + (isError ? '❌' : '✅') + ' Tool <b>' + name + '</b> responded: ' + result + '</div>';
+  // A tool's name and answer come from the AI or from outside (a web page, an MCP server): text, never markup
+  var resHeader = document.createElement('div');
+  resHeader.className = 'tool-res-header';
+  var toolName = document.createElement('b');
+  toolName.textContent = name;
+  resHeader.appendChild(document.createTextNode((sub ? '↳ ' : '') + (isError ? '❌' : '✅') + ' Tool '));
+  resHeader.appendChild(toolName);
+  resHeader.appendChild(document.createTextNode(' responded: ' + result));
+  div.appendChild(resHeader);
   history.appendChild(div);
   scrollToBottomIfWatching(history);
 }
@@ -3631,7 +3649,7 @@ function renderVariants(variants, target, model, timeStr)
   
   const time = timeStr || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const roleName = model || 'AI';
-  msgDiv.innerHTML = '<div class="msg-meta"><span class="msg-role-time"><span class="msg-role">' + roleName + '</span><span class="msg-time">' + time + '</span></span><span class="msg-actions"><button class="reuse-msg-btn" title="Reuse in chat input">↩</button><button class="copy-msg-btn" title="Copy Message">📋</button></span></div>';
+  msgDiv.innerHTML = '<div class="msg-meta"><span class="msg-role-time"><span class="msg-role">' + escapeHtml(roleName) + '</span><span class="msg-time">' + time + '</span></span><span class="msg-actions"><button class="reuse-msg-btn" title="Reuse in chat input">↩</button><button class="copy-msg-btn" title="Copy Message">📋</button></span></div>';
   // Copy and reuse act on all variants at once; each variant button still inserts only itself
   const allText = variants.map(function(v) { return typeof v === 'string' ? v : (v.text || '').toString(); }).join('\n\n');
   msgDiv.querySelector('.reuse-msg-btn').onclick = function(e) { e.stopPropagation(); reuseInChat(allText); };
@@ -4513,7 +4531,13 @@ function resolveEditReview(granted, skipResponse, reason)
   }
 }
 
-function mdToHtml(md) 
+// A name that is not Aether's own (the model's name, as its server reports it) for use inside markup
+function escapeHtml(text)
+{
+  return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function mdToHtml(md)
 {
   if (!md) return "";
   let html = md
@@ -4551,7 +4575,7 @@ function appendMessage(role, content, thinking, timeStr, model)
 
   const time = timeStr || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const roleName = (role === 'ai' && model) ? model : role.toUpperCase();
-  let html = '<div class="msg-meta"><span class="msg-role-time"><span class="msg-role">' + roleName + '</span><span class="msg-time">' + time + '</span></span><span class="msg-actions"><button class="reuse-msg-btn" title="Reuse in chat input">↩</button><button class="copy-msg-btn" title="Copy Message">📋</button></span></div>';
+  let html = '<div class="msg-meta"><span class="msg-role-time"><span class="msg-role">' + escapeHtml(roleName) + '</span><span class="msg-time">' + time + '</span></span><span class="msg-actions"><button class="reuse-msg-btn" title="Reuse in chat input">↩</button><button class="copy-msg-btn" title="Copy Message">📋</button></span></div>';
 
   if (thinking)
     html += '<div class="thinking-block collapsed" onclick="this.classList.toggle(\'collapsed\')"><div class="thinking-header" onclick="event.stopPropagation(); this.closest(\'.thinking-block\').classList.toggle(\'collapsed\');">Thought Process ▾</div><div class="thinking-content">' + mdToHtml(thinking) + '</div></div>';

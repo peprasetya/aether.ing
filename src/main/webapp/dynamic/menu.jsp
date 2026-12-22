@@ -79,18 +79,18 @@
          Object timeObj = msg.get("time");
          String time = timeObj != null ? sdf.format(new java.util.Date((Long)timeObj)) : "";
     %>
-      <div class="msg <%= role %>">
+      <div class="msg <%= AjaxText.html(role) %>">
         <div class="msg-meta">
-          <span class="msg-role"><%= "tool".equals(role) ? "🛠️ " + msg.get("tool") : role.toUpperCase() %></span>
+          <span class="msg-role"><%= AjaxText.html("tool".equals(role) ? "🛠️ " + msg.get("tool") : role.toUpperCase()) %></span>
           <span class="msg-time"><%= time %></span>
         </div>
         <% if (msg.get("thinking") != null && !((String)msg.get("thinking")).isEmpty()) { %>
           <div class="thinking-block collapsed" onclick="this.classList.toggle('collapsed'); this.querySelector('.thinking-content').style.display = this.classList.contains('collapsed') ? 'none' : '';">
             <div class="thinking-header" onclick="event.stopPropagation(); this.closest('.thinking-block').classList.toggle('collapsed'); this.nextElementSibling.style.display = this.closest('.thinking-block').classList.contains('collapsed') ? 'none' : '';">Thought Process ▾</div>
-            <div class="thinking-content" style="display:none;"><%= msg.get("thinking") %></div>
+            <div class="thinking-content" style="display:none;"><%= AjaxText.html(msg.get("thinking")) %></div>
           </div>
         <% } %>
-        <div class="msg-content"><%= msg.get("content") %></div>
+        <div class="msg-content"><%= AjaxText.html(msg.get("content")) %></div>
       </div>
     <% } %>
   <% } %>
