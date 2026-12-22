@@ -22,7 +22,7 @@ public class UploadBean extends BeanObject
   public static final String COMMAND = "upload";
   // Drive and Dropbox take a file whole, from memory; the others as a stream
   private static final long MAX_WHOLE_BYTES = 100L * 1024 * 1024;
-  private static final long MAX_BYTES = 4L * 1024 * 1024 * 1024;
+  private static final long MAX_BYTES = 1024L * 1024 * 1024;
 
   public static final String OK = "ok";
   public static final String EXISTS = "exists";

@@ -184,7 +184,7 @@ public class Scheduler
       }
       Map<String, Object> schedule = null;
       for (Map<String, Object> s : all) if (id.equals(s.get("id"))) schedule = s;
-      if (schedule == null || Boolean.FALSE.equals(schedule.get("enabled")))
+      if (schedule == null || Boolean.FALSE.equals(schedule.get("enabled")) || !serverId().equals(schedule.get("server")))
       {
         sync(user, (String) w.get("email"), (String) w.get("login"));
         return;

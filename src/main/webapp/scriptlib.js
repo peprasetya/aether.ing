@@ -1618,6 +1618,12 @@ function openFile(url, name, after)
 
 function loadDocument(url, turn, after)
 {
+  if (leftDocs[url])
+  {
+    if (!leftWaiting[url]) leftWaiting[url] = [];
+    leftWaiting[url].push(function() { if (turn === openTurn) loadDocument(url, turn, after); });
+    return;
+  }
   fetchDocument(url, null, function(info)
   {
     // Pictures, clips and models: read.jsp has started their viewer
@@ -1692,6 +1698,42 @@ function placeDocument(url, info)
   }, 10);
 }
 
+// Files the user has left while their last change was still on its way. One of them is opened again only when that is
+// settled: read too early it would show the text of before, and the draft would look like somebody else's
+let leftDocs = {};
+let leftWaiting = {};
+
+function storeLeft(doc, text, kept)
+{
+  leftDocs[doc.url] = doc;
+  const settled = function()
+  {
+    if (leftDocs[doc.url] !== doc) return;
+    delete leftDocs[doc.url];
+    const waiting = leftWaiting[doc.url] || [];
+    delete leftWaiting[doc.url];
+    waiting.forEach(function(go) { go(); });
+  };
+  if (doc.saving)
+  {
+    doc.waiters.push(function() { storeLeft(doc, text, kept); });
+    return;
+  }
+  if (text === doc.base)
+  {
+    dropDraft(doc.url);
+    return settled();
+  }
+  const change = storedChange(doc, text);
+  sendDocument(doc, change, false, function(answer)
+  {
+    if (answer.result === 'ok') dropDraft(doc.url);
+    else if (!kept) showNotification('The last change to ' + pathName(doc.url) + ' could not be saved.', 15000);
+    else if (answer.result !== 'login') setTimeout(storeDrafts, 5000);
+    settled();
+  });
+}
+
 // Before another file takes the editor: what is not stored yet is kept here and stored in the background
 function leaveDocument()
 {
@@ -1709,18 +1751,9 @@ function leaveDocument()
   {
     const text = documentText();
     const kept = keepDraft();
-    if (!doc.halted) sendDocument(doc, storedChange(doc, text), false, function(answer)
-    {
-      if (answer.result === 'ok')
-      {
-        // Opened again meanwhile: it may have been read just before this change was stored
-        if (currentFileUrl === doc.url) lookForNews();
-        else dropDraft(doc.url);
-      }
-      else if (!kept) showNotification('The last change to ' + pathName(doc.url) + ' could not be saved.', 15000);
-      else if (answer.result !== 'login') setTimeout(storeDrafts, 5000);
-    });
+    if (!doc.halted) storeLeft(doc, text, kept);
   }
+  else if (doc && doc.saving) storeLeft(doc, doc.savingText, true);
   openDoc = null;
   editorDocUrl = null;
 }
@@ -1797,6 +1830,7 @@ function autoSave(done)
   }
   const change = storedChange(doc, text);
   doc.saving = true;
+  doc.savingText = text;
   setSaveStatus('saving');
   sendDocument(doc, change, false, function(answer) { documentSaved(doc, change, text, answer, finish); });
 }
@@ -1845,7 +1879,9 @@ function documentSaved(doc, change, text, answer, finish)
     }
   }
   finish(stored);
-  if (waiters.length) autoSave(function(ok) { waiters.forEach(function(w) { w(ok); }); });
+  if (!waiters.length) return;
+  if (openDoc === doc) autoSave(function(ok) { waiters.forEach(function(w) { w(ok); }); });
+  else waiters.forEach(function(w) { w(stored); }); // left meanwhile (storeLeft)
 }
 
 function scheduleSave(delay)
@@ -2100,7 +2136,7 @@ let draftsReported = [];
 function storeDrafts()
 {
   if (storingDrafts || !window.aetherUser) return;
-  const waiting = draftUrls().filter(function(url) { return url !== currentFileUrl; });
+  const waiting = draftUrls().filter(function(url) { return url !== currentFileUrl && !leftDocs[url]; });
   storingDrafts = true;
   const next = function()
   {
@@ -2968,7 +3004,7 @@ function loadLibrary(file)
   return new Promise(function(ok, bad)
   {
     const script = document.createElement('script');
-    script.src = '/resources/lib/' + file;
+    script.src = '/resources/lib/' + file + '?' + (window.aetherLibraries || ''); // changes when the libraries do
     script.onload = ok;
     script.onerror = bad;
     document.head.appendChild(script);

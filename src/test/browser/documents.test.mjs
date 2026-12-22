@@ -259,3 +259,32 @@ test('folders may be called read or files', async (t) =>
   await p.until('typeof openDoc !== "undefined" && openDoc && editor.getValue() === "deep\\n"');
   same(await p.eval('window.workingDir'), 'Projects/box/files/read');
 });
+
+test('typing on while saves are slow, and switching files at once, loses nothing', async (t) =>
+{
+  t.write('one.txt', 'one\r\n');
+  t.write('two.txt', 'two\n');
+  const p = await t.open('one.txt');
+  // Every request takes 100 to 700 ms longer
+  await p.eval('(function(){var send=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.send=function(b){var x=this;setTimeout(function(){send.call(x,b)},100+Math.random()*600)}})()');
+  const should = { one: 'one\n', two: 'two\n' };
+  let n = 0;
+  for (let round = 0; round < 6; round++) for (const name of ['one', 'two'])
+  {
+    await p.eval('openFile("Projects/box/' + name + '.txt")');
+    await p.until('openDoc && openDoc.url.endsWith("' + name + '.txt")');
+    same(await p.eval(text), should[name], name + ' is shown as it was left, round ' + round);
+    for (let i = 0; i < 4; i++)
+    {
+      const word = 'w' + n++ + ' ';
+      await p.eval('editor.replaceRange(' + JSON.stringify(word) + ',{line:editor.lineCount(),ch:0})');
+      should[name] += word;
+      if (i === 1) await p.eval('autoSave()');
+      await sleep(Math.random() * 250);
+    }
+  }
+  await p.eval('autoSave()');
+  await p.until('!draftUrls().length && ' + saved, 20000);
+  same(t.disk('one.txt'), should.one.replace(/\n/g, '\r\n'));
+  same(t.disk('two.txt'), should.two);
+});

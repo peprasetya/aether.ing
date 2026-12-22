@@ -21,6 +21,7 @@
 <script type="importmap">{"imports":{"three":"/resources/lib/three/three.js","three/addons/":"/resources/lib/three/"}}</script>
 <script src="/scriptlib.js?<%=jsTime%>"></script>
 <script src="/resources/lib/editor.js?<%=libTime%>"></script>
+<script>window.aetherLibraries = "<%=libTime%>";</script>
 </head>
 <body ontouchstart="" class="<%=bean.getAccount()==null?"logged-out":"logged-in"%>">
 

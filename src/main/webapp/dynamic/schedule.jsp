@@ -27,10 +27,10 @@
           <small><%=AjaxText.html(String.valueOf(s.get("days")).toLowerCase())%> at <%=AjaxText.html(s.get("time"))%><%=!bean.isHere(s) ? " · runs on another server" : !on ? " · switched off" : next.isEmpty() ? "" : " · next: " + AjaxText.html(next)%><%=Boolean.TRUE.equals(s.get("edits")) ? " · may change files" : ""%></small></span>
           <span class="schedule-actions">
 <% if (bean.isHere(s)) { %>
-            <button type="button" class="p-btn" onclick="makeRequest('schedule','action=run&id=<%=AjaxText.html(s.get("id"))%>',false)">Run now</button>
-            <button type="button" class="p-btn" onclick="makeRequest('schedule','action=toggle&id=<%=AjaxText.html(s.get("id"))%>',false)"><%=on ? "Switch off" : "Switch on"%></button>
+            <button type="button" class="p-btn" data-id="<%=AjaxText.html(s.get("id"))%>" onclick="makeRequest('schedule','action=run&id='+encodeURIComponent(this.dataset.id),false)">Run now</button>
+            <button type="button" class="p-btn" data-id="<%=AjaxText.html(s.get("id"))%>" onclick="makeRequest('schedule','action=toggle&id='+encodeURIComponent(this.dataset.id),false)"><%=on ? "Switch off" : "Switch on"%></button>
 <% } %>
-            <button type="button" class="remove-btn" onclick="makeRequest('schedule','action=remove&id=<%=AjaxText.html(s.get("id"))%>',false)">Remove</button>
+            <button type="button" class="remove-btn" data-id="<%=AjaxText.html(s.get("id"))%>" onclick="makeRequest('schedule','action=remove&id='+encodeURIComponent(this.dataset.id),false)">Remove</button>
           </span>
         </li>
 <% } %>

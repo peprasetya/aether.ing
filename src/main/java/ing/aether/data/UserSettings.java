@@ -103,7 +103,8 @@ public class UserSettings
   @SuppressWarnings("unchecked")
   private static String findLatestSettingsFileId(Drive drive) throws Exception
   {
-    String listJson = drive.list("name = '" + SETTINGS_FILENAME + "' and trashed = false", null);
+    // Only the user's own: anybody can share a file of this name, and it decides about servers, tools and schedules
+    String listJson = drive.list("name = '" + SETTINGS_FILENAME + "' and 'me' in owners and trashed = false", null);
     Map<String, Object> res = parse(listJson);
     Object[] files = res.get("files") instanceof Object[] ? (Object[]) res.get("files") : null;
     if (files == null || files.length == 0) return null;
