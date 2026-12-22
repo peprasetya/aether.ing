@@ -3608,6 +3608,11 @@ function renderRunsPanel()
     open.textContent = 'Open';
     open.onclick = function(e) { e.stopPropagation(); openRun(run); };
     acts.appendChild(open);
+    var changes = document.createElement('button');
+    changes.className = 'p-btn';
+    changes.textContent = 'Changes';
+    changes.onclick = function(e) { e.stopPropagation(); wsSend(JSON.stringify({ type: 'get_changes', runId: run.runId })); };
+    acts.appendChild(changes);
     if (isActiveRunState(run.state))
     {
       var stop = document.createElement('button');
@@ -3948,16 +3953,135 @@ function appendReviewCard(data)
   scrollToBottomIfWatching(historyEl);
 }
 
+// One file of a run's changes: what happened to it, and a click opens it
+function changedFileRow(f)
+{
+  const row = document.createElement('div');
+  row.className = 'changed-file';
+  // Older runs and git projects report names only
+  const file = typeof f === 'string' ? { name: f, change: 'changed' } : f;
+  const kind = document.createElement('span');
+  kind.className = 'change-kind change-' + file.change;
+  kind.textContent = file.change;
+  row.appendChild(kind);
+  const name = document.createElement(file.path && file.change !== 'deleted' ? 'button' : 'span');
+  if (name.tagName === 'BUTTON')
+  {
+    name.type = 'button';
+    name.className = 'link-btn';
+    name.onclick = function()
+    {
+      document.getElementById('run-changes-modal').classList.add('hidden');
+      openFileInEditor(file.path);
+    };
+  }
+  name.textContent = file.name + (file.from ? ' (was ' + file.from + ')' : '');
+  row.appendChild(name);
+  return row;
+}
+
+// ----- What a run did to the files: a card at its end, with the way back -----
+function appendChangesCard(data)
+{
+  const history = document.getElementById('chat-history');
+  if (!history || !data.files || !data.files.length) return;
+  const card = document.createElement('div');
+  card.className = 'msg changes-card';
+  card.dataset.run = data.run;
+  const head = document.createElement('div');
+  head.className = 'changes-head';
+  card.appendChild(head);
+  data.files.slice(0, 6).forEach(function(f) { card.appendChild(changedFileRow(f)); });
+  if (data.files.length > 6)
+  {
+    const more = document.createElement('div');
+    more.className = 'changes-note';
+    more.textContent = 'and ' + (data.files.length - 6) + ' more';
+    card.appendChild(more);
+  }
+  const note = document.createElement('div');
+  note.className = 'changes-note';
+  card.appendChild(note);
+  const actions = document.createElement('div');
+  actions.className = 'question-actions';
+  card.appendChild(actions);
+  card.changes = data;
+  drawChangesCard(card);
+  history.appendChild(card);
+  scrollToBottomIfWatching(history);
+}
+
+function drawChangesCard(card)
+{
+  const data = card.changes;
+  const n = data.files.length;
+  card.querySelector('.changes-head').textContent = (n === 1 ? '1 file' : n + ' files') + (data.undone ? ': changes undone' : ' changed');
+  card.classList.toggle('undone', !!data.undone);
+  const actions = card.querySelector('.question-actions');
+  actions.textContent = '';
+  const button = function(text, title, run)
+  {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'p-btn';
+    b.textContent = text;
+    b.title = title;
+    b.onclick = run;
+    actions.appendChild(b);
+  };
+  button('Show', 'The changes, line by line', function() { wsSend(JSON.stringify({ type: 'get_changes', runId: data.run })); });
+  if (data.undone) button('Put back', 'Make the changes of the AI again', function() { askUndo(data, false, false); });
+  else button('Undo', 'Put every file back as it was before', function() { askUndo(data, true, false); });
+  card.querySelector('.changes-note:last-of-type, .changes-note').textContent = data.commands ? 'The AI also ran ' + data.commands + (data.commands === 1 ? ' command' : ' commands') + ' on the server: Undo does not reach what those did.' : '';
+}
+
+function askUndo(data, back, force)
+{
+  const send = function() { wsSend(JSON.stringify({ type: back ? 'undo_run' : 'redo_run', runId: data.run, force: force })); };
+  const go = function() { autoSave(send); }; // what is being typed first: it is then seen as changed since
+  if (!back || force) return go();
+  showConfirm('Put ' + (data.files.length === 1 ? data.files[0].name : 'these ' + data.files.length + ' files') + ' back as before the AI changed ' + (data.files.length === 1 ? 'it' : 'them') + '?' + (data.commands ? ' What the AI\'s commands did on the server stays.' : ''), go, 'Undo');
+}
+
+// Every device hears about it; the one that asked also about what was left alone
+function onRunUndone(data)
+{
+  if (data.problem)
+  {
+    showNotification(data.problem, 8000);
+    return;
+  }
+  let mine = null;
+  document.querySelectorAll('.changes-card').forEach(function(card)
+  {
+    if (card.dataset.run !== data.run) return;
+    mine = card.changes;
+    card.changes.undone = data.undone;
+    drawChangesCard(card);
+  });
+  lookForNews();
+  const skipped = data.skipped || [];
+  if (data.count) showNotification(data.back ? 'The changes of the AI are undone.' : 'The changes of the AI are back.');
+  if (!skipped.length || !mine) return;
+  const list = skipped.map(function(s) { return s.path + ' (' + s.reason + ')'; }).join(', ');
+  if (skipped.every(function(s) { return s.changed; })) showConfirm('Left alone, because you or somebody else changed it after the AI: ' + list + '. ' + (data.back ? 'Undo it anyway? The present text is kept and can be put back.' : 'Put it back anyway?'), function() { askUndo(mine, data.back, true); }, data.back ? 'Undo anyway' : 'Put back');
+  else showNotification('Left alone: ' + list, 12000);
+}
+
 function showRunChanges(data)
 {
   var modal = document.getElementById('run-changes-modal');
   var body = document.getElementById('run-changes-body');
   if (!modal || !body) return;
   body.innerHTML = '';
-  var files = document.createElement('div');
-  files.className = 'decision-label';
-  files.textContent = data.files && data.files.length ? 'Changed files: ' + data.files.join(', ') : 'No file changes recorded for this run.';
-  body.appendChild(files);
+  if (!data.files || !data.files.length)
+  {
+    var none = document.createElement('div');
+    none.className = 'decision-label';
+    none.textContent = 'No file changes recorded for this run.';
+    body.appendChild(none);
+  }
+  else data.files.forEach(function(f) { body.appendChild(changedFileRow(f)); });
   if (data.diff)
   {
     var pre = document.createElement('pre');
@@ -3971,13 +4095,6 @@ function showRunChanges(data)
       pre.appendChild(span);
     });
     body.appendChild(pre);
-  }
-  else if (data.git === false)
-  {
-    var hint = document.createElement('div');
-    hint.className = 'run-empty';
-    hint.textContent = 'A line-by-line diff is available for git projects on SSH.';
-    body.appendChild(hint);
   }
   modal.classList.remove('hidden');
 }
@@ -4507,6 +4624,8 @@ function onAIWsMessage(event)
   if (data.type === 'review_start') { updateAiStatus({ stage: 'thinking', text: 'Reviewer ' + (data.model || '') + ' is checking the work…' }); return; }
   if (data.type === 'review_verdict') { appendReviewCard(data); return; }
   if (data.type === 'run_changes') { showRunChanges(data); return; }
+  if (data.type === 'run_changed') { appendChangesCard(data); return; }
+  if (data.type === 'run_undone') { onRunUndone(data); return; }
   if (data.type === 'steer_applied') { updateAiStatus({ stage: 'sending', text: 'Applying your message…' }); return; }
   if (data.type === 'error') { showNotification(data.message, 5000); return; }
   if (data.type === 'pong' || data.type === 'checkpoint' || data.type === 'run_created' || data.type === 'run_state') return;
@@ -6262,6 +6381,7 @@ function renderChatHistory(history)
       {
          appendToolResult(msg.tool, msg.log_summary || msg.content, !!msg.error, false, msg.log_action);
       }
+      else if (role === 'changes') appendChangesCard(msg);
       else if (role === 'command')
       {
          renderCommandEntry(msg, timeStr);

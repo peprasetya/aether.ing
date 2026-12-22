@@ -378,6 +378,8 @@ public class GoogleDriveProvider implements FileProvider
   {
     String fileId = resolveFileId(path);
     if (fileId == null) throw new java.io.FileNotFoundException("File not found: " + path);
+    // Drive takes a folder with all that is in it
+    if (!recursive && isDirectory(path) && !listFiles(path).isEmpty()) throw new java.io.IOException("The folder is not empty: " + path);
     done(drive.trash(fileId), "The file could not be moved to Drive's trash");
     idCache.clear();
     pathCache.clear();
@@ -407,7 +409,9 @@ public class GoogleDriveProvider implements FileProvider
     String newParentId = resolveFileId(newParentPath);
     if (oldParentId == null) throw new java.io.FileNotFoundException("Source folder not found: " + oldParentPath);
     if (newParentId == null) throw new java.io.FileNotFoundException("Destination folder not found: " + newParentPath);
-    done(drive.move(fileId, oldParentId, newParentId), "The file could not be moved");
+    if (!oldParentId.equals(newParentId)) done(drive.move(fileId, oldParentId, newParentId), "The file could not be moved");
+    String newName = dest.substring(dest.lastIndexOf('/') + 1);
+    if (!newName.equals(src.substring(src.lastIndexOf('/') + 1))) done(drive.rename(fileId, newName), "The file could not be renamed");
     idCache.clear();
     pathCache.clear();
     metadataCache.clear();

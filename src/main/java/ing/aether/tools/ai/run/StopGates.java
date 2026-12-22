@@ -170,6 +170,7 @@ public class StopGates
     sb.append("# Agent's summary\n").append(summary).append("\n\n");
     if (verifyOutput != null) sb.append("# Verify command output\n").append(cap(verifyOutput, 4000)).append("\n\n");
     String diff = gitDiff(session, run);
+    if (diff == null || diff.trim().isEmpty()) diff = RunUndo.diff(session, run.issSubId, run.runId);
     if (diff != null && !diff.trim().isEmpty()) sb.append("# Diff against the state before the run\n```diff\n").append(cap(diff, 30000)).append("\n```\n\n");
     else
     {
@@ -264,9 +265,28 @@ public class StopGates
     catch (Exception e) { return null; }
   }
 
-  // Changes tab: the run's changed files plus, on git projects, the real diff since the run started
+  // Changes view: what the run did to each file, and the difference line by line. A git project on SSH also knows what
+  // commands changed; everywhere else the contents RunUndo keeps are compared. Works for finished runs too
   public static void sendChanges(WebSocket socket, String runId, String issSubId)
   {
+    AgentRun git = RunManager.getOwned(runId, issSubId);
+    WebSession viewer = AetherWebSocket.httpSessionOf(socket);
+    if (viewer != null && (git == null || git.gitBase == null))
+    {
+      RunManager.AI_EXECUTOR.submit(() ->
+      {
+        Map<String, Object> m = new HashMap<>();
+        Map<String, Object> summary = RunUndo.summary(viewer, issSubId, runId);
+        if (summary != null) m.putAll(summary);
+        m.put("type", "run_changes");
+        m.put("runId", runId);
+        if (summary == null) m.put("files", new ArrayList<>());
+        String diff = RunUndo.diff(viewer, issSubId, runId);
+        m.put("diff", diff == null ? "" : diff);
+        AetherWebSocket.sendRaw(socket, json.toJSON(m));
+      });
+      return;
+    }
     AgentRun run = RunManager.getOwned(runId, issSubId);
     Map<String, Object> m = new HashMap<>();
     m.put("type", "run_changes");

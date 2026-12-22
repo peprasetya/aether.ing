@@ -103,6 +103,8 @@ public class AgentRun
   public final Map<String, Integer> errorCounts = new ConcurrentHashMap<>();
   public final Set<String> alwaysAllow = ConcurrentHashMap.newKeySet();
   public volatile String gitBase;
+  // Steps recorded by RunUndo: more than none means this run changed files
+  public volatile int undoSteps = 0;
   public volatile int todoDone = 0;
   public volatile int todoTotal = 0;
 

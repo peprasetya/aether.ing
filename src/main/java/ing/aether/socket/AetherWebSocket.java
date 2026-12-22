@@ -154,6 +154,11 @@ public class AetherWebSocket
         } else if ("get_changes".equals(type))
         {
           ing.aether.tools.ai.run.StopGates.sendChanges(session, runId, issSubId);
+        } else if ("undo_run".equals(type) || "redo_run".equals(type))
+        {
+          final ing.aether.web.WebSession undoSession = httpSession;
+          final boolean back = "undo_run".equals(type), force = Boolean.TRUE.equals(data.get("force"));
+          ing.aether.tools.ai.run.RunManager.AI_EXECUTOR.submit(() -> ing.aether.tools.ai.run.RunUndo.request(session, undoSession, runId, back, force));
         } else if ("permission_response".equals(type))
         {
           boolean granted = Boolean.TRUE.equals(data.get("granted"));

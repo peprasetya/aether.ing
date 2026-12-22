@@ -19,6 +19,7 @@ import ing.aether.data.GoogleDriveProvider;
 import ing.aether.data.PathMap;
 import ing.aether.socket.AetherWebSocket;
 import ing.aether.tools.ai.run.AgentRun;
+import ing.aether.tools.ai.run.RunUndo;
 import ing.aether.tools.ai.run.RunManager;
 import ing.aether.tools.ai.run.RunPolicy;
 import ing.aether.tools.ai.run.StopGates;
@@ -1299,6 +1300,39 @@ public class AgentWorker
     broadcastSessionList(session);
   }
 
+  // An entry that belongs to the chat but is not part of the conversation with the model
+  @SuppressWarnings("unchecked")
+  public static void recordEntry(WebSession session, Map<String, Object> entry)
+  {
+    List<Map<String, Object>> history = (List<Map<String, Object>>) session.getAttribute("chatHistory");
+    if (history == null) return;
+    history.add(entry);
+    saveChatSession(session, history);
+  }
+
+  // The chat entry about a run's changes says from now on whether they are in place, here and in the saved chats
+  @SuppressWarnings("unchecked")
+  public static void markUndone(WebSession session, String runId, boolean undone)
+  {
+    Object live = session.getAttribute("chatHistory");
+    if (live instanceof List) for (Map<String, Object> m : (List<Map<String, Object>>) live) if ("changes".equals(m.get("role")) && runId.equals(m.get("run"))) m.put("undone", undone);
+    String workingDir = (String) session.getAttribute("workingDirectory");
+    if (workingDir == null) return;
+    try
+    {
+      atomicConfigWrite(session, workingDir + "/aether.ing.json", (s, config) ->
+      {
+        Object[] sessions = (Object[]) config.get("sessions");
+        if (sessions != null) for (Object sess : sessions)
+        {
+          Object[] history = (Object[]) ((Map<String, Object>) sess).get("history");
+          if (history != null) for (Object h : history) if (h instanceof Map && "changes".equals(((Map<String, Object>) h).get("role")) && runId.equals(((Map<String, Object>) h).get("run"))) ((Map<String, Object>) h).put("undone", undone);
+        }
+      });
+    }
+    catch (Exception e) { System.out.println("WARN: undo not noted in the chat: " + e.getMessage()); }
+  }
+
   private static void saveChatSession(WebSession session, List<Map<String, Object>> history)
   {
     String workingDir = (String) session.getAttribute("workingDirectory");
@@ -1690,6 +1724,12 @@ public class AgentWorker
           String role = String.valueOf(m.get("role"));
           // Command trail entries exist for the user's review only: skipping them keeps the prompt byte-identical for the KV cache
           if ("command".equals(role)) continue;
+          // What a run changed is a note for the user too; only that it was taken back must reach the model
+          if ("changes".equals(role))
+          {
+            if (Boolean.TRUE.equals(m.get("undone"))) messages.add(new HashMap<>(Map.of("role", "user", "content", "[Note from the system: the user has undone all file changes of the run above. The files are as they were before it.]")));
+            continue;
+          }
           Map<String, Object> msg = new HashMap<>();
           msg.put("role", role);
           msg.put("content", m.get("content") != null ? m.get("content") : "");
@@ -2714,6 +2754,10 @@ public class AgentWorker
           }
         }
 
+        // What the files hold now is put aside first, so the run can be undone (RunUndo)
+        AgentRun undoRun = RunManager.get(httpSessionId);
+        Map<String, Object> undoStep = RunUndo.before(session, undoRun, name, args);
+
         switch(name) {
           case "readFile": result = AITools.readFile(session, pathArg); break;
           case "writeFile": AITools.writeFile(session, pathArg, (String)args.get("content")); result = "File written."; break;
@@ -2741,6 +2785,7 @@ public class AgentWorker
           case "generateVideo": case "generate3d": result = runMediaTool(session, httpSessionId, name, args); break;
           case "generateSpeech": case "listVoices": case "cloneVoice": case "transcribeAudio": result = AudioWorker.tool(session, httpSessionId, name, args); break;
         }
+        RunUndo.after(session, undoRun, undoStep);
       }
       catch (InterruptedException ie) { throw ie; } // user stop: propagate so the whole turn (incl. sub-agents) ends
       catch (Exception e)

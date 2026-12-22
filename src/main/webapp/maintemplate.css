@@ -828,6 +828,33 @@ body.logged-out .splitter { display: none; }
   overflow-wrap: anywhere;
 }
 
+/* What a run changed, with the way back */
+.msg.changes-card {
+  flex-shrink: 0;
+  align-self: stretch;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  background: var(--bg-primary);
+  font-size: 0.85rem;
+}
+
+.changes-head { margin-bottom: 6px; font-weight: 600; }
+.changes-card.undone .changed-file { opacity: 0.55; text-decoration: line-through; }
+.changes-note { color: var(--text-secondary); font-size: 0.8rem; }
+.changes-note:empty { display: none; }
+
+.changed-file {
+  display: flex;
+  gap: 8px;
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+}
+
+.changed-file .link-btn { text-align: left; overflow-wrap: anywhere; }
+.change-kind { flex: 0 0 60px; color: var(--text-secondary); }
+.change-created { color: var(--good); }
+.change-deleted { color: var(--bad); }
+
 .chat-down-row {
   position: relative;
   height: 0;

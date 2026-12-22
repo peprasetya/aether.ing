@@ -562,6 +562,8 @@ public class RunManager
     if (run.isTerminal())
     {
       run.pendingRequest = null;
+      final AgentRun ended = run;
+      AI_EXECUTOR.submit(() -> RunUndo.finish(ended));
       // Late background work (chat title, personality) still needs the user's providers for a moment
       housekeeping.schedule(() -> SessionTracker.unpinUser(run.issSubId), 2, TimeUnit.MINUTES);
       persistIndex(run.issSubId);
@@ -830,6 +832,8 @@ public class RunManager
       if (r.log != null) r.log.close();
       runs.remove(r.runId);
     }
+    File[] kept = VibedCrypto.dataDir().listFiles((d, n) -> n.endsWith(RunUndo.SUFFIX));
+    if (kept != null) for (File f : kept) if (now - f.lastModified() > LOG_RETENTION_MS) f.delete();
     File[] logs = VibedCrypto.dataDir().listFiles((d, n) -> n.endsWith(".vibedlog"));
     if (logs != null) for (File f : logs)
     {
