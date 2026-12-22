@@ -272,7 +272,7 @@ public class LocalFileProvider implements FileProvider
     return changed;
   }
 
-  private File resolve(String path)
+  protected File resolve(String path)
   {
     File root = new File(rootPath);
     if (path == null || path.isEmpty()) return root;

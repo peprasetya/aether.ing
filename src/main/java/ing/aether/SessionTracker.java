@@ -93,6 +93,7 @@ public class SessionTracker
     if (jsonMap.containsKey(issSubId)) return;
     Map<String, Object> userData = loadUserJsonData(issSubId);
     jsonMap.put(issSubId, userData);
+    LocalMode.registerStorage(issSubId);
     String refreshToken = (String) userData.get(KEY_REFRESH_TOKEN);
     if (refreshToken != null)
     {

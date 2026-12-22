@@ -14,6 +14,8 @@ public class WelcomeBean extends BeanObject
 
   public boolean isDriveAuthNeeded(){return driveAuthNeeded;}
 
+  public boolean isLocal(){return ing.aether.LocalMode.isOn();}
+
   public WelcomeBean() {
     super();
   }
@@ -21,6 +23,8 @@ public class WelcomeBean extends BeanObject
   @Override
   protected void processData()
   {
+    // On the user's own computer there is nothing to set up: the printed address signs in
+    if (ing.aether.LocalMode.isOn()) return;
     // Check if setup is needed - if Authentication or Administrators missing
     Object[] admins=Aether.getProperties(Aether.PropAdmin);
     Object[] auths=Aether.getProperties(Aether.PropAuth);

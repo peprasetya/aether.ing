@@ -7,7 +7,7 @@
 </div>
 <div class="modal-body" id="mcp-panel">
   <div class="setup-content">
-    <p>An MCP server gives the AI agents more tools (a database, an issue tracker, a search service). The list is stored in <code>aether.ing.setting.json</code> in your Google Drive; an access token is kept encrypted on the server and never shown again.</p>
+    <p>An MCP server gives the AI agents more tools (a database, an issue tracker, a search service). The list is stored in <code>aether.ing.setting.json</code> <%=bean.getSettingsPlace()%>; an access token is kept encrypted on the server and never shown again.</p>
 
 <% if (bean.getMessage() != null) { %>
     <div class="provider-msg <%=bean.isSuccess() ? "ok" : "error"%>"><%=AjaxText.html(bean.getMessage())%></div>

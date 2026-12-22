@@ -65,15 +65,18 @@ String redirectUri = httpsUrl + "/authopenid";
     </div>
     </div>
     <div id="prerequisitesSection" class="prerequisites-box" style="display:none;">
-      <h4 id="prerequisitesTitle">Prerequisites Required</h4>
-      <p id="prerequisitesDescription">Before setup, configure HTTPS with a domain name.</p>
+      <div class="info-box">
+        <h4>Only to try it, on this computer</h4>
+        <p>Stop the program and start it with a folder of yours. It needs no login then and answers only your own browser:</p>
+        <pre class="code-block">java -jar aether.war --local /path/to/a/folder</pre>
+      </div>
       <div class="info-box">
         <h4>Current Server</h4>
         <p>URL: <strong><%=AjaxText.html(bean.getServerUrl())%></strong></p>
       </div>
       <div class="info-box">
-        <h4>Setup Reverse Proxy</h4>
-        <p>Use Apache, Nginx, or Caddy to get HTTPS with domain.</p>
+        <h4>For several people or devices</h4>
+        <p>Signing in with Google needs https and a domain name. Put Apache, Nginx, Caddy or a Cloudflare tunnel in front, then open this page there.</p>
         <p>Caddyfile example:</p>
         <pre class="code-block">yourdomain.com {
   reverse_proxy localhost:<%=bean.getServerPort()%>
@@ -111,7 +114,6 @@ String redirectUri = httpsUrl + "/authopenid";
 </replacehtml>
 <script id="pageScript">
 var isSecure = window.location.protocol === 'https:';
-var isIpOnly = <%=bean.isIpOnly()%>;
 var showPrereq = true;
 var isSetupComplete = <%=!bean.isShowSetup() || bean.getAccount() != null%>;
 var accountEmail = <%=AjaxText.script(bean.getAccount() != null ? bean.getAccount() : "")%>;
@@ -123,26 +125,19 @@ var infoBoxTitle = document.getElementById('appInfoTitle');
 var infoBoxText = document.getElementById('appInfoText');
 var infoBoxWarning = document.getElementById('appInfoWarning');
 
-// When accessing via IP+HTTP, hide form content and show prerequisites message
-if (!isSecure && isIpOnly) {
+// Without https Google sends nobody back: what is needed first, instead of the form
+if (!isSecure) {
   if (setupFormContent) setupFormContent.style.display = 'none';
   if (prerequisitesSection) {
     prerequisitesSection.style.display = 'block';
-    if (title) title.textContent = 'Prerequisites Required';
-    if (desc) desc.textContent = 'Before setup, configure HTTPS with a domain name.';
+    if (title) title.textContent = 'Not set up yet';
+    if (desc) desc.textContent = 'There are two ways to go on.';
   }
-  if (infoBoxTitle) infoBoxTitle.textContent = 'Current Server';
-  if (infoBoxText) infoBoxText.innerHTML = 'URL: <strong><%=AjaxText.html(bean.getServerUrl())%></strong>';
-} else if (isSecure) {
+} else {
   showPrereq = false;
   if (title) title.textContent = 'Setup Required';
   if (desc) desc.textContent = 'Configure Google OpenID for authentication.';
   if (prerequisitesSection) prerequisitesSection.style.display = 'none';
-} else {
-  if (title) title.textContent = 'Prerequisites Required';
-  if (desc) desc.textContent = 'Before setup, configure HTTPS with a domain name.';
-  if (infoBoxTitle) infoBoxTitle.textContent = 'Current Server';
-  if (infoBoxText) infoBoxText.innerHTML = 'URL: <strong><%=AjaxText.html(bean.getServerUrl())%></strong>';
 }
 
 if (isSetupComplete) {

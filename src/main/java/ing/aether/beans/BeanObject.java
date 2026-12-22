@@ -171,6 +171,12 @@ public class BeanObject
     }
   }
 
+  // Where this user's settings are kept, for the dialogs that change them
+  public String getSettingsPlace()
+  {
+    return ing.aether.LocalMode.isOn() ? "beside <code>aether.json</code> on this computer" : "in your Google Drive";
+  }
+
   // The names an address can start with
   public List<String> getStorageNames()
   {

@@ -16,7 +16,10 @@ public class Main
 {
   private static final String USAGE =
     "aether.ing " + Aether.version + "\n" +
-    "  java -jar aether.war [--port <number>] [--host <address>]\n\n" +
+    "  java -jar aether.war [--port <number>] [--host <address>]\n" +
+    "  java -jar aether.war --local <folder> [--port <number>]\n\n" +
+    "  --local    work on a folder of this computer, for yourself: no Google login, no setup.\n" +
+    "             The address to open is printed; it answers this computer's browser only\n" +
     "  --port     the port to listen on (default 8080, or AETHER_PORT)\n" +
     "  --host     the address to listen on (default 127.0.0.1, or AETHER_HOST); 0.0.0.0 accepts other machines\n" +
     "  --webapp   a folder with the web application's files, when not started from the war\n\n" +
@@ -34,6 +37,7 @@ public class Main
     String host = System.getenv("AETHER_HOST") != null ? System.getenv("AETHER_HOST") : "127.0.0.1";
     String port = System.getenv("AETHER_PORT") != null ? System.getenv("AETHER_PORT") : "8080";
     File webapp = null;
+    File local = null;
     for (int i = 0; i < args.length; i++)
     {
       String option = args[i];
@@ -42,6 +46,7 @@ public class Main
       else if (i + 1 >= args.length) exit(2, "Option " + option + " is not understood.\n\n" + USAGE);
       else if (option.equals("--port")) port = args[++i];
       else if (option.equals("--host")) host = args[++i];
+      else if (option.equals("--local")) local = new File(args[++i]);
       else if (option.equals("--webapp")) webapp = new File(args[++i]);
       else exit(2, "Option " + option + " is not understood.\n\n" + USAGE);
     }
@@ -55,6 +60,11 @@ public class Main
       // Said below
     }
     if (portNumber < 0 || portNumber > 65535) exit(2, "The port must be a number from 0 to 65535, not \"" + port + "\".");
+    if (local != null)
+    {
+      String wrong = ing.aether.LocalMode.start(local, host);
+      if (wrong != null) exit(2, wrong);
+    }
     Resources resources = null;
     if (webapp != null)
     {
@@ -87,6 +97,12 @@ public class Main
       Aether.stop();
     }, "aether-shutdown"));
     running.start();
+    if (local != null)
+    {
+      System.out.println("\naether.ing " + Aether.version + " works on " + local.getCanonicalPath() + "\nfor this computer only. Open this address in your browser:\n\n  " + ing.aether.LocalMode.address(running.port()) + "\n\nSettings are kept in " + new File("").getAbsolutePath() + ". Ctrl+C ends it.\n");
+      return;
+    }
+    if (Aether.getProperties(Aether.PropAuth) == null) System.out.println("\nNothing is set up yet. To try aether.ing on this computer, without a login, start it with  --local <folder>\nFor other people and devices, open the address below through https and follow the setup.\n");
     System.out.println("aether.ing is running at http://" + (host.contains(":") ? "[" + host + "]" : host) + ":" + running.port() + "/  (data in " + new File("").getAbsolutePath() + ")");
   }
 

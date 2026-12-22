@@ -69,6 +69,7 @@ public class Dispatcher
   // session the browser's cookie names; a browser without one gets a session now, as it would from any page
   public static boolean beforeSocket(WebRequest request)
   {
+    if (ing.aether.LocalMode.refuses(request)) return false;
     if (foreignOrigin(request))
     {
       System.out.println("WARN: WebSocket " + request.getRequestURI() + " refused, asked for by another site");
@@ -223,6 +224,12 @@ public class Dispatcher
     boolean reading="GET".equalsIgnoreCase(httpMethod) || "HEAD".equalsIgnoreCase(httpMethod);
     try
     {
+      if (ing.aether.LocalMode.refuses(request))
+      {
+        System.out.println("WARN: Request '"+command+"' refused: with --local only this computer's own browser is answered");
+        response.sendError(403);
+        return;
+      }
       if (!reading && foreignOrigin(request))
       {
         System.out.println("WARN: Request '"+command+"' refused, sent from another site");
@@ -244,6 +251,12 @@ public class Dispatcher
       {
         command=cmd.getCommand();
         session=request.getSession(cmd.isCreateSession());
+        // A login of --local means nothing once the program runs without it
+        if (session!=null && !ing.aether.LocalMode.isOn() && ing.aether.LocalMode.isUser((String)session.getAttribute(Aether.SessionAccountID)))
+        {
+          session.invalidate();
+          session=request.getSession(cmd.isCreateSession());
+        }
         if (session!=null)
         {
           SessionTracker.sessionCheck(session);

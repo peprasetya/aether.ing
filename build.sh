@@ -67,6 +67,9 @@ echo "compiled $(wc -l < build/sources.txt) classes"
 # The request handlers, for Aether.registerCommands
 (cd build/classes/ing/aether/beans && ls *.class | grep -v '\$' | sed 's/\.class$//' > beans.list)
 
+VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo unknown)"
+echo "$VERSION" > build/classes/ing/aether/version.txt
+
 # The web application as it is in src/main/webapp, with freshly compiled classes instead of the IDE's
 (cd src/main/webapp && tar cf - --exclude=./WEB-INF/classes --exclude=./WEB-INF/lib --exclude=.DS_Store --exclude='*.jsp' .) | (cd build/war && tar xf -)
 # The JavaScript libraries: nothing is loaded from other sites while Aether runs
@@ -94,7 +97,6 @@ if [ "$BUNDLE_JSCH" = "1" ]; then cp "$JSCH" build/war/WEB-INF/lib/; fi
 find src/main/launcher -name '*.java' > build/launcher.txt
 javac --release "$RELEASE" -encoding UTF-8 -nowarn -Xlint:-deprecation -d build/war @build/launcher.txt
 
-VERSION="$(git describe --tags --always --dirty 2>/dev/null || echo unknown)"
 cat > build/MANIFEST.MF <<MANIFEST
 Manifest-Version: 1.0
 Implementation-Title: aether.ing

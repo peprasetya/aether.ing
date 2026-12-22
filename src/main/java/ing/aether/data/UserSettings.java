@@ -8,6 +8,7 @@ import ing.aether.tools.JSON;
 
 import com.jcraft.jsch.*;
 
+import ing.aether.LocalMode;
 import ing.aether.SessionTracker;
 import ing.aether.tools.google.Drive;
 
@@ -40,6 +41,11 @@ public class UserSettings
     Object retryAt = userData.get(KEY_RETRY_AT);
     if (retryAt instanceof Long && (Long) retryAt > System.currentTimeMillis()) return;
 
+    if (LocalMode.isUser(issSubId))
+    {
+      loadLocal(userData, issSubId, email);
+      return;
+    }
     Drive drive = findDrive(issSubId);
     if (drive == null) return;
 
@@ -70,6 +76,25 @@ public class UserSettings
     catch (Exception e)
     {
       System.out.println("UserSettings: failed to load " + SETTINGS_FILENAME + " for " + email + ": " + e.getMessage());
+      userData.put(KEY_RETRY_AT, System.currentTimeMillis() + 60000L);
+    }
+  }
+
+  private static void loadLocal(Map<String, Object> userData, String issSubId, String email)
+  {
+    try
+    {
+      File file = LocalMode.settingsFile();
+      Map<String, Object> settings = file.exists() ? parse(new String(java.nio.file.Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8)) : new HashMap<>();
+      normalize(settings);
+      userData.put(KEY_SETTINGS, settings);
+      userData.put(KEY_SETTINGS_FILE_ID, "local");
+      registerProviders(issSubId, email);
+    }
+    catch (Exception e)
+    {
+      // Not replaced by empty settings: the next save would lose what is in the file
+      System.out.println("UserSettings: " + LocalMode.settingsFile() + " could not be read: " + e.getMessage());
       userData.put(KEY_RETRY_AT, System.currentTimeMillis() + 60000L);
     }
   }
@@ -344,6 +369,15 @@ public class UserSettings
     Map<String, Object> settings = (Map<String, Object>) userData.get(KEY_SETTINGS);
     String fileId = (String) userData.get(KEY_SETTINGS_FILE_ID);
     if (settings == null || fileId == null) throw new Exception("Settings not loaded");
+    if (LocalMode.isUser(issSubId))
+    {
+      File file = LocalMode.settingsFile();
+      ing.aether.tools.VibedCrypto.atomicWrite(file, json.toJSON(settings).getBytes(StandardCharsets.UTF_8));
+      // For its owner's eyes: it can hold the SSH key
+      file.setReadable(false, false);
+      file.setReadable(true, true);
+      return;
+    }
     Drive drive = findDrive(issSubId);
     if (drive == null) throw new Exception("Google Drive provider not available");
     if (drive.upload(fileId, json.toJSON(settings).getBytes(StandardCharsets.UTF_8), "application/json") == null) throw new Exception("The settings could not be stored" + (drive.getProblem() == null ? "" : ". " + drive.getProblem()));

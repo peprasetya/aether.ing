@@ -3361,8 +3361,9 @@ function initAppState()
         console.log("Restoring from session - WD:", window.workingDir, "File:", window.openedFile);
         if (window.openedFile) openFile(window.openedFile);
         if (window.workingDir) {
-          // Sync sidebar to WD
-          makeRequest('tree/' + encodePath(window.workingDir), '', false);
+          // The explorer is drawn again once the server knows the way down to the project
+          window.expandTarget = window.workingDir;
+          makeRequest('tree/' + encodePath(window.workingDir), '', false, function() { makeRequest('menu', '', false); });
         }
       }
     });
@@ -9231,6 +9232,9 @@ function renderStartPage()
     action('New file', createNewFile);
     action('Upload files', function() { chooseUpload(); });
   }
+  const models = document.getElementById('model-select');
+  const settings = Array.from(document.querySelectorAll('#profile-dropdown .dropdown-item')).some(function(d) { return d.textContent === 'Settings'; });
+  if (models && !models.options.length && settings) action('Connect an AI model…', showSettings, 'Any server that speaks the OpenAI protocol, Ollama on this computer for one');
   page.appendChild(row);
   const recent = recentFiles().slice(0, 8);
   if (recent.length)

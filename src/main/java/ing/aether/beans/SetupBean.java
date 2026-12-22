@@ -59,6 +59,12 @@ public class SetupBean extends BeanObject
   @SuppressWarnings("unchecked")
   protected void processData()
   {
+    if (ing.aether.LocalMode.isOn())
+    {
+      command=Command.getCommand(BeanObject.CMDWelcome);
+      showSetup=false;
+      return;
+    }
     serverName=request.getServerName();
     isSecure="https".equals(request.getScheme());
     isIpOnly=serverName.matches(IP_PATTERN)||serverName.matches(IP6_PATTERN)||serverName.equals("localhost");

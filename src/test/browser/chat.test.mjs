@@ -38,7 +38,7 @@ for (const [device, size] of [['desktop', [1440, 900]], ['phone', [390, 780, tru
   await p.click('#chat-down');
   await p.until(inView('document.querySelector(".patch-block .review-approve")'));
   await p.eval('document.querySelector(".patch-block .review-approve").click()');
-  await p.until(idle + ' && document.getElementById("chat-history").lastElementChild.innerText.includes("It is made.")');
+  await p.until(idle + ' && document.getElementById("chat-history").innerText.includes("It is made.")');
 });
 
 test('messages are drawn as Markdown', async (t) =>

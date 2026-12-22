@@ -28,7 +28,8 @@ import ing.aether.web.SessionStore;
 public class Aether
 {
   private static final String jsonFile="aether.json";
-  public static final String version="0.2";
+  // Written by build.sh from the git tag
+  public static final String version=readVersion();
 
   public static final String SessionEmail="LoginEmail";
   public static final String SessionAccountID="LoginID";
@@ -57,6 +58,15 @@ public class Aether
   private static final JSON json = new JSON();
   private static Resources resources;
   private static boolean started=false;
+
+  private static String readVersion()
+  {
+    try (InputStream in=Aether.class.getResourceAsStream("version.txt"))
+    {
+      if (in!=null) return new String(in.readAllBytes(), StandardCharsets.UTF_8).trim().replaceFirst("^v(?=\\d)","");
+    }catch (IOException e) {}
+    return "development";
+  }
 
   public static Object[] getProperties(String key)
   {

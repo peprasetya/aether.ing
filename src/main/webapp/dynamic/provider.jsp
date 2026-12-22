@@ -7,7 +7,7 @@
 </div>
 <div class="modal-body" id="provider-panel">
   <div class="setup-content">
-    <p>Connect external storage to the explorer. Providers are stored in <code>aether.ing.setting.json</code> in your Google Drive &mdash; the server keeps no copy of your settings.</p>
+    <p>Connect external storage to the explorer. Providers are stored in <code>aether.ing.setting.json</code> <%=bean.getSettingsPlace()%>.</p>
 
 <% if (bean.getMessage() != null) { %>
     <div class="provider-msg <%=bean.isSuccess() ? "ok" : "error"%>"><%=AjaxText.html(bean.getMessage())%></div>
