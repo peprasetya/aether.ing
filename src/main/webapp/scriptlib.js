@@ -4638,6 +4638,7 @@ function onAIWsMessage(event)
   if (data.type === 'review_verdict') { appendReviewCard(data); return; }
   if (data.type === 'run_changes') { showRunChanges(data); return; }
   if (data.type === 'run_changed') { appendChangesCard(data); return; }
+  if (data.type === 'chat_summary') { appendSummaryCard(data.content); return; }
   if (data.type === 'run_undone') { onRunUndone(data); return; }
   if (data.type === 'steer_applied') { updateAiStatus({ stage: 'sending', text: 'Applying your message…' }); return; }
   if (data.type === 'error') { showNotification(data.message, 5000); return; }
@@ -6636,6 +6637,27 @@ function appendToLastMessage(delta, thinking, model)
   scrollToBottomIfWatching(history);
 }
 
+// The line in a long chat where the AI's memory begins: what is above it, it knows from this summary only
+function appendSummaryCard(text)
+{
+  const history = document.getElementById('chat-history');
+  if (!history) return;
+  const card = document.createElement('div');
+  card.className = 'msg summary-card';
+  const head = document.createElement('button');
+  head.type = 'button';
+  head.className = 'link-btn';
+  head.textContent = 'The AI keeps the messages above as a summary. Show it';
+  const body = document.createElement('div');
+  body.className = 'msg-text hidden';
+  renderChatText(body, text);
+  head.onclick = function() { body.classList.toggle('hidden'); };
+  card.appendChild(head);
+  card.appendChild(body);
+  history.appendChild(card);
+  scrollToBottomIfWatching(history);
+}
+
 // The pictures of a message, small; a click opens the file
 function appendPictures(msg, paths)
 {
@@ -6675,6 +6697,7 @@ function renderChatHistory(history)
          appendToolResult(msg.tool, msg.log_summary || msg.content, !!msg.error, false, msg.log_action);
       }
       else if (role === 'changes') appendChangesCard(msg);
+      else if (role === 'summary') appendSummaryCard(content);
       else if (role === 'command')
       {
          renderCommandEntry(msg, timeStr);

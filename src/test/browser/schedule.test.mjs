@@ -29,6 +29,6 @@ test('a schedule runs while nobody is signed in', async (t) =>
   const q = await t.open('README.md');
   await q.until('document.getElementById("chat-history").innerText.includes("Hello.")');
   await q.eval('toggleSessionMenu({stopPropagation(){}})');
-  await q.until('document.getElementById("session-list").innerText.includes("⏰ Morning")');
+  await q.until('document.getElementById("session-list").textContent.includes("⏰ Morning")');
   await q.until('runList.some(r=>r.objective.startsWith("morning job") && r.state === "COMPLETED")');
 });

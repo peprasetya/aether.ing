@@ -15,7 +15,7 @@ const freePort = () => new Promise((ok) => { const s = createPort(); s.listen(0,
 
 // ---------- the scripted model: a test sets model.reply = (request, number of tool answers so far) => parts ----------
 // parts: a text, { tool, args }, or a list of them; { wait: ms } pauses in between
-export const model = { reply: () => 'Done.', requests: [], models: [{ id: 'scripted', object: 'model' }, { id: 'ears', object: 'model', hemera: { kind: 'transcription', endpoint: '/v1/audio/transcriptions' } }], other: null };
+export const model = { reply: () => 'Done.', requests: [], models: [{ id: 'scripted', object: 'model' }, { id: 'small', object: 'model' }, { id: 'ears', object: 'model', hemera: { kind: 'transcription', endpoint: '/v1/audio/transcriptions' } }], other: null };
 
 async function startModel()
 {
@@ -28,6 +28,11 @@ async function startModel()
     {
       res.setHeader('Content-Type', 'application/json');
       return res.end(JSON.stringify({ object: 'list', data: model.models }));
+    }
+    if (req.url === '/api/show' && model.context)
+    {
+      res.setHeader('Content-Type', 'application/json');
+      return res.end(JSON.stringify({ parameters: 'num_ctx ' + model.context }));
     }
     if (!req.url.startsWith('/v1/chat/completions'))
     {
@@ -221,6 +226,7 @@ export async function runAll(filter)
       };
       model.reply = () => 'Done.';
       model.answer = null;
+      model.context = null;
       model.other = null;
       model.requests.length = 0;
       const began = Date.now();

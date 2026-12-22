@@ -1735,6 +1735,15 @@ public class AgentWorker
           return;
         }
 
+        // A chat that has outgrown its model is summed up first; the summary is an entry of the chat, seen by the user too
+        if (ChatMemory.condense(model, history, systemPrompt.length() + (contextBlock == null ? 0 : contextBlock.length()) + userPrompt.length(), () -> sendStatus(httpSessionId, "preparing", "This chat has become long: summing up its older part…")))
+        {
+          Map<String, Object> summed = new HashMap<>(history.get(ChatMemory.start(history)));
+          summed.put("type", "chat_summary");
+          AetherWebSocket.sendToSession(httpSessionId, summed);
+          if (includeHistory) saveChatSession(session, history);
+        }
+
         // The selected model carries its provider ("Provider::model"); a null target means
         // the provider was removed after selection, which must surface, not misroute
         LlmProviders.Target target = LlmProviders.resolve(model);
@@ -1767,9 +1776,14 @@ public class AgentWorker
         // Pinned ahead of the conversation so the newest user turn is only what the user typed
         if (contextBlock != null && !contextBlock.isEmpty()) messages.add(Map.of("role", "user", "content", contextBlock));
         int lastUserIdx = -1;
-        for (Map<String, Object> m : history)
+        for (Map<String, Object> m : new ArrayList<>(history.subList(ChatMemory.start(history), history.size())))
         {
           String role = String.valueOf(m.get("role"));
+          if (ChatMemory.ROLE.equals(role))
+          {
+            messages.add(new HashMap<>(Map.of("role", "user", "content", "[Summary of the conversation so far, written by the system because it became too long. Go on from it.]\n" + m.get("content"))));
+            continue;
+          }
           // Command trail entries exist for the user's review only: skipping them keeps the prompt byte-identical for the KV cache
           if ("command".equals(role)) continue;
           // What a run changed is a note for the user too; only that it was taken back must reach the model
@@ -1796,7 +1810,14 @@ public class AgentWorker
           if ("user".equals(role) && !Boolean.TRUE.equals(m.get("steer"))) lastUserIdx = messages.size();
           messages.add(msg);
         }
-        compactToolOutputs(messages);
+        compactToolOutputs(messages, ChatMemory.limit(model));
+        // The task itself was summed up (a long run with many steps): it stands after the summary, before what was done
+        int summaryAt = history.isEmpty() || !ChatMemory.ROLE.equals(history.get(ChatMemory.start(history)).get("role")) ? -1 : contextBlock != null && !contextBlock.isEmpty() ? 2 : 1;
+        if (lastUserIdx < 0 && summaryAt > 0)
+        {
+          messages.add(summaryAt + 1, new HashMap<>(Map.of("role", "user", "content", "")));
+          lastUserIdx = summaryAt + 1;
+        }
         // The expanded prompt replaces the latest user message IN PLACE so tool results stay last.
         // Appending it after tool rounds made the model see a fresh user request and restart the task.
         if (lastUserIdx >= 0) messages.get(lastUserIdx).put("content", userPrompt);
@@ -2244,14 +2265,13 @@ public class AgentWorker
   // Long task runs outgrow the context: older tool outputs are replaced by a stub in the REQUEST only
   // (history and log keep everything). Applied only past a threshold, so short chats keep a stable
   // prefix for the KV cache.
-  private static final int COMPACT_CHARS = 160000;
   private static final int KEEP_RECENT_TOOL_OUTPUTS = 8;
 
-  private static void compactToolOutputs(List<Map<String, Object>> messages)
+  private static void compactToolOutputs(List<Map<String, Object>> messages, int limit)
   {
     long total = 0;
     for (Map<String, Object> m : messages) if (m.get("content") instanceof String) total += ((String) m.get("content")).length();
-    if (total <= COMPACT_CHARS) return;
+    if (total <= limit) return;
     int toolSeen = 0;
     for (int i = messages.size() - 1; i >= 0; i--)
     {
