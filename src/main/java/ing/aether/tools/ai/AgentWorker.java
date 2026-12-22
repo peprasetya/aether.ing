@@ -419,6 +419,13 @@ public class AgentWorker
     }
 
     // Ticked files of this turn: image commands and image tools read them as input pictures
+    // Pictures attached to the message count as ticked, so an image agent can work on them; every agent is shown them
+    List<String> pictures = session.getAttribute("turnPictures") instanceof List ? (List<String>) session.getAttribute("turnPictures") : new ArrayList<>();
+    if (!pictures.isEmpty())
+    {
+      contextFiles = contextFiles == null ? new ArrayList<>() : new ArrayList<>(contextFiles);
+      for (String p : pictures) if (!contextFiles.contains(p)) contextFiles.add(p);
+    }
     session.setAttribute("turnContextFiles", contextFiles == null ? new ArrayList<String>() : new ArrayList<String>(contextFiles));
     turnStats.remove(session.getId());
 
@@ -555,6 +562,7 @@ public class AgentWorker
       Map<String, Object> msg = new HashMap<>();
       msg.put("role", "user");
       msg.put("content", userMessage); // Store clean message
+      if (!pictures.isEmpty()) msg.put("pictures", pictures.toArray());
       msg.put("time", System.currentTimeMillis());
       history.add(msg);
       session.setAttribute("chatHistory", history);
@@ -602,6 +610,18 @@ public class AgentWorker
     {
       System.out.println("Vision: off (AI sees image = " + imageParams(session).get("vision") + ")");
       sendStatus(session.getId(), "preparing", "Pictures not attached: \"AI sees image\" is off");
+    }
+
+    else if (!pictures.isEmpty())
+    {
+      List<String[]> pics = new ArrayList<>();
+      for (String p : pictures)
+      {
+        String dataUrl = pics.size() < MAX_VISION_IMAGES ? ImageWorker.inputDataUrl(session, p) : null;
+        if (dataUrl != null) pics.add(new String[] { "Picture " + (pics.size() + 1) + " attached by the user: " + AITools.resolveRelativePath(session, p), dataUrl });
+      }
+      if (!pics.isEmpty()) turnImages.put(session.getId(), pics);
+      sendStatus(session.getId(), "preparing", pics.isEmpty() ? "The picture could not be read" : "Showing the model " + pics.size() + (pics.size() == 1 ? " picture" : " pictures") + "…");
     }
 
     // Persist AI config transparently (non-blocking, Google Drive API may be slow)
@@ -1733,6 +1753,8 @@ public class AgentWorker
           Map<String, Object> msg = new HashMap<>();
           msg.put("role", role);
           msg.put("content", m.get("content") != null ? m.get("content") : "");
+          // Shown to the model in their own turn only; afterwards it knows that they were there, and where
+          if (m.get("pictures") instanceof Object[]) for (Object p : (Object[]) m.get("pictures")) msg.put("content", msg.get("content") + "\n[Picture attached: " + AITools.resolveRelativePath(session, String.valueOf(p)) + "]");
           // Steers arrive while the model works: labelled so it treats them as an update, not a new task
           if (Boolean.TRUE.equals(m.get("steer"))) msg.put("content", "[Message from the user, sent while you were working. Acknowledge it in one sentence, then adapt your plan and todo list if needed.]\n" + msg.get("content"));
           if (m.containsKey("tool_calls")) msg.put("tool_calls", toOpenAiToolCalls(m.get("tool_calls")));
@@ -1797,7 +1819,7 @@ public class AgentWorker
           if (errBody.length() > 300) errBody = errBody.substring(0, 300);
           Map<String, Object> errorMsg = new HashMap<>();
           errorMsg.put("type", "chat_error");
-          errorMsg.put("error", "HTTP Error " + response.statusCode() + (errBody.isEmpty() ? "" : ": " + errBody));
+          errorMsg.put("error", "HTTP Error " + response.statusCode() + (errBody.isEmpty() ? "" : ": " + errBody) + (turnPics != null ? "\n\nThis message carried a picture. Not every model can look at pictures: if this one cannot, choose another." : ""));
           AetherWebSocket.sendToSession(httpSessionId, errorMsg);
           finishCommand(session, httpSessionId, null, "HTTP Error " + response.statusCode());
           return;

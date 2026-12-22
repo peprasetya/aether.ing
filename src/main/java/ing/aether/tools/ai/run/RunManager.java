@@ -195,6 +195,10 @@ public class RunManager
     String msg = (String) data.get("message");
     String mode = "interrupt".equals(data.get("steer_mode")) ? "interrupt" : "queued";
 
+    // Pictures pasted into the message: files of the project by now (sendPictures in scriptlib.js)
+    List<String> pictures = new ArrayList<>();
+    if (data.get("pictures") instanceof Object[]) for (Object p : (Object[]) data.get("pictures")) if (p instanceof String && ing.aether.tools.ai.ImageWorker.isImagePath((String) p)) pictures.add((String) p);
+
     AgentRun active = activeRunFor(issSubId, wd, chatId);
     if (active != null && isStalled(active))
     {
@@ -208,7 +212,10 @@ public class RunManager
         AetherWebSocket.notify(http.getId(), "A command is still running in this chat. Wait for it or stop it first.");
         return;
       }
-      steer(active, msg, mode, clientId);
+      // The pictures of a turn are fixed when it starts: a later one is named, so the AI can look at it itself
+      String said = msg;
+      for (String p : pictures) said = (said == null ? "" : said) + "\n[Picture attached: " + ing.aether.tools.ai.AITools.resolveRelativePath(http, p) + "]";
+      steer(active, said, mode, clientId);
       return;
     }
 
@@ -248,7 +255,10 @@ public class RunManager
       if (agent != null) run.reviewerModel = agent.getReviewerModel();
     }
 
-    emit(run.runId, userMessage(msg, clientId, false), true);
+    run.session.setAttribute("turnPictures", pictures);
+    Map<String, Object> said = userMessage(msg, clientId, false);
+    if (!pictures.isEmpty()) said.put("pictures", pictures.toArray());
+    emit(run.runId, said, true);
     emit(run.runId, Map.of("type", "chat_status", "stage", "accepted", "text", "Request accepted"), false);
     broadcastRunUpdate(run);
     persistRegistry();

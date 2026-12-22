@@ -377,8 +377,19 @@
           </div>
           <div id="terminal-attach-text" class="selection-text"></div>
         </div>
+        <div id="chat-pictures" class="chat-pictures hidden"></div>
+        <div id="chat-note" class="ai-status hidden" role="status"></div>
         <div class="chat-input-area">
           <textarea rows="1" aria-label="Message to the AI" class="chat-input" id="chat-input" placeholder="Ask AI..." title="Enter sends, Shift+Enter starts a new line"></textarea>
+          <div class="chat-tools">
+            <button type="button" class="chat-tool" onclick="document.getElementById('chat-picture-file').click()" title="Add a picture (or paste one)" aria-label="Add a picture">
+              <svg viewBox="0 0 24 24"><path d="M21 19V5c0-1.100-.9-2-2-2H5c-1.100 0-2 .9-2 2v14c0 1.100.9 2 2 2h14c1.100 0 2-.9 2-2zM8.500 13.500l2.500 3.010L14.500 12l4.500 6H5l3.500-4.500z"/></svg>
+            </button>
+            <button type="button" class="chat-tool hidden" id="dictate-btn" onclick="toggleDictation()" title="Dictate: speak, then press again" aria-label="Dictate" aria-pressed="false">
+              <svg viewBox="0 0 24 24"><path d="M12 14c1.660 0 3-1.340 3-3V5c0-1.660-1.340-3-3-3S9 3.340 9 5v6c0 1.660 1.340 3 3 3zm5-3c0 2.760-2.240 5-5 5s-5-2.240-5-5H5c0 3.530 2.610 6.430 6 6.920V21h2v-3.080c3.390-.49 6-3.390 6-6.920h-2z"/></svg>
+            </button>
+          </div>
+          <input type="file" id="chat-picture-file" accept="image/*" multiple class="hidden" aria-label="Pictures for the message">
           <button class="send-btn" id="send-btn" onclick="sendChatMessage()" title="Send (Enter)" aria-label="Send">➤</button>
           <button class="send-btn hidden" id="steer-interrupt-btn" onclick="sendSteerInterrupt()" title="Interrupt the current answer and apply this message now">⚡</button>
           <button class="send-btn hidden" id="stop-btn" onclick="stopAiActivity()" title="Stop AI">⏹</button>

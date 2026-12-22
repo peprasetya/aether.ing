@@ -313,6 +313,20 @@ public class AudioWorker
     return out;
   }
 
+  // What the user said into the message box. The caller waits for it; hemera serves such a request first
+  public static String dictate(WebSession session, byte[] wav) throws Exception
+  {
+    String model = transcriptionModel(session, null);
+    LlmProviders.Target target = model != null ? LlmProviders.resolve(model) : null;
+    if (target == null) throw new Exception("No speech recognition model is available on the model server.");
+    Map<String, String> fields = new LinkedHashMap<>();
+    fields.put("model", target.model);
+    fields.put("response_format", "json");
+    String boundary = boundary();
+    HttpRequest.Builder b = request(target, "/v1/audio/transcriptions", Duration.ofMinutes(5)).header("Content-Type", "multipart/form-data; boundary=" + boundary).POST(multipart(boundary, fields, "dictation.wav", wav));
+    return str(parse(send(session.getId(), b.build(), "transcription")).get("text"));
+  }
+
   // ---------- the audio agent's tools ----------
 
   // generateSpeech, listVoices, cloneVoice, transcribeAudio: the model's arguments override the pane settings

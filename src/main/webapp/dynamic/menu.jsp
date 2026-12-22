@@ -179,6 +179,7 @@ document.body.classList.remove('show-footer');
   window.aiConfig = <%=aiCfgJson%>;
   window.mediaModelInfo = <%=mediaInfoJson%>;
   window.thinkingInfo = <%=thinkingInfoJson%>;
+  window.canDictate = <%=!ing.aether.tools.ai.LlmProviders.filterKind(bean.getModels(), ing.aether.tools.ai.LlmProviders.KindTranscription).isEmpty()%>;
   if (typeof updateActionButtons === 'function') updateActionButtons();
   if (typeof restoreAIConfig === 'function') restoreAIConfig();
 })();

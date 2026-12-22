@@ -3710,8 +3710,19 @@ function showPane(name)
   if (workspace && pane && window.innerWidth <= 768) workspace.scrollTo({ left: pane.offsetLeft, behavior: 'smooth' });
 }
 
+// Runs whose end the chat has shown already. The list hears of it a moment later, when the user may have sent the next
+// message: that late word must not make the new run look finished
+let endedRuns = {};
+
 function setViewedRun(run)
 {
+  if (run && endedRuns[run.runId] && !isActiveRunState(run.state) && run.state !== 'PARKED')
+  {
+    if (!viewedRun || viewedRun.runId !== run.runId) return;
+    viewedRun = null;
+    renderRunBanner();
+    return;
+  }
   viewedRun = run && (isActiveRunState(run.state) || run.state === 'PARKED') ? run : null;
   renderRunBanner();
   if (viewedRun && isActiveRunState(viewedRun.state))
@@ -4343,6 +4354,7 @@ function saveAIConfig()
 
 function restoreAIConfig()
 {
+  updateDictateButton();
   if (!window.aiConfig) return;
   var cfg = window.aiConfig;
   var modelSelect = document.getElementById('model-select');
@@ -4616,7 +4628,7 @@ function onAIWsMessage(event)
   if (data.type === 'user_message')
   {
     // The sender shows its own message at once; other devices learn about it here
-    if (data.origin !== aiClientId) appendMessage('user', data.content);
+    if (data.origin !== aiClientId) appendPictures(appendMessage('user', data.content), data.pictures);
     return;
   }
   if (data.type === 'approval_resolved') { onApprovalResolved(data); return; }
@@ -4676,6 +4688,7 @@ function onAIWsMessage(event)
     }
   } else if (data.type === 'chat_done')
   {
+    if (data.runId) endedRuns[data.runId] = true;
     if (data.responseTarget) currentResponseTarget = data.responseTarget;
     
     if (data.responseType === 'variants_json')
@@ -4714,6 +4727,7 @@ function onAIWsMessage(event)
     renderChatHistory(data.history);
   } else if (data.type === 'chat_error')
   {
+    if (data.runId) endedRuns[data.runId] = true;
     removeToolProgress();
     resolveEditReview(false, true);
     appendMessage('ai', '❌ **Error**: ' + data.error);
@@ -5431,8 +5445,261 @@ function renderAgentCommands()
     container.appendChild(btn);
   }
 }
-function sendChatMessage(message, commandId, commandLabel)
+// ----- Pictures in a message: pasted, dropped or chosen -----
+// Shown above the message box until it is sent. Then they become files in the project's "pasted" folder, so they are
+// still there after a reload and on other devices, and the AI's tools can use them by name
+const PICTURE_FOLDER = 'pasted';
+let chatPictures = [];   // { file, name, url }
+
+function addChatPictures(files)
 {
+  const pictures = files.filter(function(f) { return f && f.type.indexOf('image/') === 0; });
+  if (!pictures.length) return false;
+  if (!window.workingDir)
+  {
+    showNotification('Open a project folder first: the picture is kept there.');
+    return true;
+  }
+  pictures.forEach(function(file)
+  {
+    readablePicture(file, function(blob, ext)
+    {
+      const d = new Date();
+      const two = function(n) { return String(n).padStart(2, '0'); };
+      const name = 'picture-' + d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate()) + '-' + two(d.getHours()) + two(d.getMinutes()) + two(d.getSeconds()) + '-' + Math.random().toString(36).substring(2, 5) + '.' + ext;
+      chatPictures.push({ file: blob, name: name, url: URL.createObjectURL(blob) });
+      renderChatPictures();
+    });
+  });
+  return true;
+}
+
+// The server shows the model PNG, JPEG, GIF and BMP; any other kind the browser knows is turned into a PNG
+function readablePicture(file, done)
+{
+  const known = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/bmp': 'bmp' }[file.type];
+  if (known) return done(file, known);
+  const img = new Image();
+  img.onload = function()
+  {
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth || 1024;
+    canvas.height = img.naturalHeight || 1024;
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    URL.revokeObjectURL(img.src);
+    canvas.toBlob(function(blob) { done(blob, 'png'); }, 'image/png');
+  };
+  img.onerror = function() { showNotification('This picture cannot be read.'); };
+  img.src = URL.createObjectURL(file);
+}
+
+function renderChatPictures()
+{
+  const strip = document.getElementById('chat-pictures');
+  if (!strip) return;
+  strip.textContent = '';
+  strip.classList.toggle('hidden', !chatPictures.length);
+  chatPictures.forEach(function(p, i)
+  {
+    const box = document.createElement('span');
+    box.className = 'chat-picture';
+    const img = document.createElement('img');
+    img.src = p.url;
+    img.alt = 'Picture ' + (i + 1);
+    const drop = document.createElement('button');
+    drop.type = 'button';
+    drop.textContent = '✕';
+    drop.title = 'Remove the picture';
+    drop.onclick = function()
+    {
+      URL.revokeObjectURL(p.url);
+      chatPictures.splice(i, 1);
+      renderChatPictures();
+    };
+    box.appendChild(img);
+    box.appendChild(drop);
+    strip.appendChild(box);
+  });
+}
+
+// Uploads the waiting pictures; done(paths) sends the message, and nothing is lost when an upload fails
+function sendPictures(done)
+{
+  const waiting = chatPictures.slice();
+  const folder = window.workingDir;
+  const paths = [];
+  setChatBusy('Uploading ' + (waiting.length === 1 ? 'the picture' : waiting.length + ' pictures') + '…');
+  const next = function()
+  {
+    const p = waiting.shift();
+    if (!p)
+    {
+      setChatBusy(null);
+      chatPictures.forEach(function(c) { URL.revokeObjectURL(c.url); });
+      chatPictures = [];
+      renderChatPictures();
+      refreshTreeExplorer();
+      return done(paths);
+    }
+    fetch('/upload/' + encodePath(folder) + '?ajaxcall=1&name=' + encodeURIComponent(PICTURE_FOLDER + '/' + p.name), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: p.file }).then(function(r) { return r.text(); }).then(function(xml)
+    {
+      const reason = /<reason>([^<]*)<\/reason>/.exec(xml);
+      if (!/<result>ok<\/result>/.test(xml)) throw new Error(reason && reason[1] ? reason[1] : 'the server did not take it');
+      paths.push(folder + '/' + PICTURE_FOLDER + '/' + p.name);
+      next();
+    }).catch(function(e)
+    {
+      setChatBusy(null);
+      showNotification('The picture could not be uploaded: ' + e.message + '. Your message is still in the box.', 9000);
+    });
+  };
+  next();
+}
+
+let chatBusy = false;
+
+function setChatBusy(text)
+{
+  chatBusy = !!text;
+  const note = document.getElementById('chat-note');
+  if (!note) return;
+  note.textContent = text || '';
+  note.classList.toggle('hidden', !text);
+}
+
+document.addEventListener('paste', function(e)
+{
+  if (!e.target || e.target.id !== 'chat-input' || !e.clipboardData) return;
+  // Copied from an office program, text comes with a picture of itself: the text counts
+  if (e.clipboardData.getData('text/plain')) return;
+  if (addChatPictures(Array.from(e.clipboardData.files))) e.preventDefault();
+});
+
+document.addEventListener('DOMContentLoaded', function()
+{
+  const pane = document.getElementById('pane-chat');
+  const picker = document.getElementById('chat-picture-file');
+  if (!pane || !picker) return;
+  picker.addEventListener('change', function()
+  {
+    addChatPictures(Array.from(picker.files));
+    picker.value = '';
+  });
+  pane.addEventListener('dragover', function(e) { if (e.dataTransfer && Array.from(e.dataTransfer.types).indexOf('Files') >= 0) e.preventDefault(); });
+  pane.addEventListener('drop', function(e)
+  {
+    if (!e.dataTransfer || !e.dataTransfer.files.length) return;
+    e.preventDefault();
+    if (!addChatPictures(Array.from(e.dataTransfer.files))) showNotification('Only pictures can be dropped here. Other files go into the explorer.');
+  });
+});
+
+// ----- Dictation: speak instead of typing -----
+// Recorded here, understood by the speech recognition of the model server, and put into the message box to be read
+// before it is sent
+const DICTATE_LIMIT = 5 * 60 * 1000;
+let dictation = null;
+
+function updateDictateButton()
+{
+  const button = document.getElementById('dictate-btn');
+  if (button) button.classList.toggle('hidden', !(window.canDictate && navigator.mediaDevices && window.MediaRecorder));
+}
+
+function toggleDictation()
+{
+  if (dictation)
+  {
+    dictation.recorder.stop();
+    return;
+  }
+  navigator.mediaDevices.getUserMedia({ audio: true }).then(function(stream)
+  {
+    const recorder = new MediaRecorder(stream);
+    const parts = [];
+    const began = Date.now();
+    const button = document.getElementById('dictate-btn');
+    recorder.ondataavailable = function(e) { if (e.data.size) parts.push(e.data); };
+    const tell = function() { setChatBusy('🎤 Listening ' + formatSeconds((Date.now() - began) / 1000) + ' · press the button again when you are done'); };
+    dictation = { recorder: recorder, timer: setInterval(tell, 500), limit: setTimeout(function() { recorder.stop(); }, DICTATE_LIMIT) };
+    recorder.onstop = function()
+    {
+      clearInterval(dictation.timer);
+      clearTimeout(dictation.limit);
+      dictation = null;
+      button.classList.remove('recording');
+      button.setAttribute('aria-pressed', 'false');
+      stream.getTracks().forEach(function(t) { t.stop(); });
+      setChatBusy('Writing down what you said…');
+      soundToWav(new Blob(parts, { type: recorder.mimeType })).then(function(wav)
+      {
+        return fetch('/dictate?ajaxcall=1', { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: wav });
+      }).then(function(r) { return r.text(); }).then(function(text)
+      {
+        const xml = new DOMParser().parseFromString(text, 'text/xml');
+        const part = function(name) { const el = xml.getElementsByTagName(name)[0]; return el ? el.textContent.trim() : ''; };
+        setChatBusy(null);
+        if (part('result') !== 'ok') throw new Error(part('reason') || 'the server did not answer');
+        if (!part('words')) showNotification('Nothing was understood.');
+        else typeIntoChat(part('words'));
+      }).catch(function(e)
+      {
+        setChatBusy(null);
+        showNotification('Dictation did not work: ' + e.message, 9000);
+      });
+    };
+    recorder.start();
+    button.classList.add('recording');
+    button.setAttribute('aria-pressed', 'true');
+    tell();
+  }, function() { showNotification('The microphone is not available. Allow it for this page in the browser.', 9000); });
+}
+
+// Browsers record in formats of their own; a 16 kHz WAV is what every speech recogniser reads
+function soundToWav(blob)
+{
+  const rate = 16000;
+  return blob.arrayBuffer().then(function(bytes)
+  {
+    const context = new (window.AudioContext || window.webkitAudioContext)();
+    return context.decodeAudioData(bytes).then(function(sound)
+    {
+      context.close();
+      const offline = new OfflineAudioContext(1, Math.max(1, Math.ceil(sound.duration * rate)), rate);
+      const source = offline.createBufferSource();
+      source.buffer = sound;
+      source.connect(offline.destination);
+      source.start();
+      return offline.startRendering();
+    });
+  }).then(function(sound)
+  {
+    const samples = sound.getChannelData(0);
+    const view = new DataView(new ArrayBuffer(44 + samples.length * 2));
+    const text = function(at, t) { for (let i = 0; i < t.length; i++) view.setUint8(at + i, t.charCodeAt(i)); };
+    text(0, 'RIFF'); view.setUint32(4, 36 + samples.length * 2, true); text(8, 'WAVEfmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true); text(36, 'data'); view.setUint32(40, samples.length * 2, true);
+    for (let i = 0; i < samples.length; i++) view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, samples[i])) * 32767, true);
+    return new Blob([view], { type: 'audio/wav' });
+  });
+}
+
+function typeIntoChat(text)
+{
+  const input = document.getElementById('chat-input');
+  if (!input) return;
+  const at = input.selectionStart;
+  const before = input.value.substring(0, at), after = input.value.substring(input.selectionEnd);
+  const gap = before && !/\s$/.test(before) ? ' ' : '';
+  input.value = before + gap + text + after;
+  input.selectionStart = input.selectionEnd = at + gap.length + text.length;
+  growChatInput();
+  if (window.innerWidth > 768) input.focus();
+}
+
+function sendChatMessage(message, commandId, commandLabel, pictures)
+{
+  if (chatBusy) return;
   // The server composes the canvas from the saved layer file: an unsaved move must land before the request
   if (imgSaveTimer || imgSaving)
   {
@@ -5446,7 +5713,13 @@ function sendChatMessage(message, commandId, commandLabel)
   if (staleReceiving) staleReceiving.remove();
   const input = document.getElementById('chat-input');
   let msg = message || (input ? input.value : '');
-  if (!msg && !commandId) return;
+  if (!msg && !commandId && !chatPictures.length) return;
+  if (chatPictures.length)
+  {
+    sendPictures(function(paths) { sendChatMessage(message, commandId, commandLabel, paths); });
+    return;
+  }
+  if (!msg && pictures) msg = 'Look at the picture.';
 
   const agentId = document.getElementById('agent-select').value;
   const modelId = document.getElementById('model-select').value;
@@ -5461,7 +5734,7 @@ function sendChatMessage(message, commandId, commandLabel)
 
   const start = document.querySelector('#chat-history .chat-start');
   if (start) start.remove();
-  if (displayMsg) appendMessage('user', displayMsg);
+  if (displayMsg) appendPictures(appendMessage('user', displayMsg), pictures);
   if (input) input.value = '';
   growChatInput();
 
@@ -5482,6 +5755,7 @@ function sendChatMessage(message, commandId, commandLabel)
     context_files: getSelectedContextFiles(),
     selected_text: selectedText
   };
+  if (pictures && pictures.length) payload.pictures = pictures;
   if (pendingTerminalOutput) payload.terminal_output = pendingTerminalOutput;
   // Autonomous task agents: per-run plan approval and reviewer model
   if (currentAgent && currentAgent.behavior === 'autonomous')
@@ -6362,6 +6636,24 @@ function appendToLastMessage(delta, thinking, model)
   scrollToBottomIfWatching(history);
 }
 
+// The pictures of a message, small; a click opens the file
+function appendPictures(msg, paths)
+{
+  if (!msg || !paths || !paths.length) return;
+  const row = document.createElement('div');
+  row.className = 'msg-pictures';
+  paths.forEach(function(path)
+  {
+    const img = document.createElement('img');
+    img.src = imageUrlFor(path);
+    img.alt = pathName(path);
+    img.title = 'Open ' + pathName(path);
+    img.dataset.chatFile = path;
+    row.appendChild(img);
+  });
+  msg.appendChild(row);
+}
+
 function renderChatHistory(history)
 {
   const historyEl = document.getElementById('chat-history');
@@ -6398,7 +6690,7 @@ function renderChatHistory(history)
       }
       else
       {
-         appendMessage(role === 'assistant' ? 'ai' : role, content, thinking, timeStr, msg.model);
+         appendPictures(appendMessage(role === 'assistant' ? 'ai' : role, content, thinking, timeStr, msg.model), msg.pictures);
       }
     });
   }

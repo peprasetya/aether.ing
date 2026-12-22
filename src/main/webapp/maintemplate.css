@@ -855,6 +855,51 @@ body.logged-out .splitter { display: none; }
 .change-created { color: var(--good); }
 .change-deleted { color: var(--bad); }
 
+.chat-pictures { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.chat-picture { position: relative; }
+.chat-picture img { display: block; height: 64px; max-width: 120px; border: 1px solid var(--border); border-radius: 6px; object-fit: cover; }
+
+.chat-picture button {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.msg-pictures { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.msg-pictures img { max-width: 100%; max-height: 180px; border-radius: 6px; cursor: pointer; }
+
+.chat-tools { display: flex; align-self: flex-end; }
+
+.chat-tool {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 42px;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.chat-tool svg { width: 20px; height: 20px; fill: currentColor; }
+.chat-tool:hover { color: var(--text-primary); }
+.chat-tool.recording { background: #dc2626; color: #fff; animation: dictating 1.2s infinite alternate; }
+
+@keyframes dictating { to { opacity: 0.6; } }
+
+@media (pointer: coarse) {
+  .chat-tool { width: 40px; }
+}
+
 .chat-down-row {
   position: relative;
   height: 0;

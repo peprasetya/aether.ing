@@ -15,7 +15,7 @@ const freePort = () => new Promise((ok) => { const s = createPort(); s.listen(0,
 
 // ---------- the scripted model: a test sets model.reply = (request, number of tool answers so far) => parts ----------
 // parts: a text, { tool, args }, or a list of them; { wait: ms } pauses in between
-export const model = { reply: () => 'Done.', requests: [], models: [{ id: 'scripted', object: 'model' }], other: null };
+export const model = { reply: () => 'Done.', requests: [], models: [{ id: 'scripted', object: 'model' }, { id: 'ears', object: 'model', hemera: { kind: 'transcription', endpoint: '/v1/audio/transcriptions' } }], other: null };
 
 async function startModel()
 {
