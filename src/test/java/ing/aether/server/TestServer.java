@@ -19,7 +19,8 @@ import ing.aether.web.WebSession;
  * Tests only: Aether's own server with logins that need no Google. Every user sees one folder of the disk as the
  * storage "Projects". Commands on stdin, one answer line each:
  *   login (user) (folder) [admin]   -> LOGIN (session id)
- *   end (session id)                -> ENDED, as when a login expires
+ *   end (session id)                -> true, as when a login expires
+ *   wake                            -> how many schedules there are; all of them are due now
  */
 public class TestServer
 {
@@ -44,8 +45,23 @@ public class TestServer
         if (session != null) session.invalidate();
         System.out.println("TEST-ANSWER " + (session != null));
       }
+      else if ("wake".equals(word[0])) System.out.println("TEST-ANSWER " + wake());
     }
     System.exit(0);
+  }
+
+  @SuppressWarnings("unchecked")
+  private static int wake() throws Exception
+  {
+    Class<?> scheduler = ing.aether.tools.ai.run.Scheduler.class;
+    Field wakes = scheduler.getDeclaredField("wakes");
+    wakes.setAccessible(true);
+    java.util.List<Map<String, Object>> list = (java.util.List<Map<String, Object>>) wakes.get(null);
+    for (Map<String, Object> w : list) w.put("next", System.currentTimeMillis() - 1000);
+    java.lang.reflect.Method tick = scheduler.getDeclaredMethod("tick");
+    tick.setAccessible(true);
+    tick.invoke(null);
+    return list.size();
   }
 
   private static String login(String user, String folder, boolean admin)

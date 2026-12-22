@@ -95,6 +95,7 @@ async function startAether(work, modelPort)
   const ask = (command) => new Promise((ok) => { waiting.push(ok); java.stdin.write(command + '\n'); });
   server.login = (user, folder, admin) => ask('login ' + user + ' ' + folder + (admin ? ' admin' : ''));
   server.end = (session) => ask('end ' + session);
+  server.wake = () => ask('wake');
   server.stop = () => java.kill();
   return server;
 }

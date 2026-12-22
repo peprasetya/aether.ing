@@ -250,7 +250,7 @@
             <span id="runs-badge" class="runs-badge hidden"></span>
           </button>
           <div id="runs-dropdown" class="session-dropdown runs-dropdown" onclick="event.stopPropagation()">
-            <div class="runs-dropdown-title">Agent runs</div>
+            <div class="runs-dropdown-title">Agent runs <button type="button" class="p-btn" onclick="document.getElementById('runs-dropdown').classList.remove('show');showDialog('schedule','')" title="Runs that start by themselves">⏰ Schedules</button></div>
             <div id="runs-list"></div>
           </div>
         </div>

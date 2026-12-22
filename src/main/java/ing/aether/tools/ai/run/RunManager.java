@@ -175,14 +175,20 @@ public class RunManager
   // ===== starting runs and steering =====
 
   // Entry point for a "chat" message: a new run, or a steer into the run already working on this chat
-  @SuppressWarnings("unchecked")
   public static void handleChat(WebSession http, String clientId, Map<String, Object> data, List<String> contextFiles)
+  {
+    handleChat(http, clientId, data, contextFiles, null);
+  }
+
+  // allowed: tools the user has allowed for this run beforehand (a schedule). The id of the new run, null for a steer
+  @SuppressWarnings("unchecked")
+  public static String handleChat(WebSession http, String clientId, Map<String, Object> data, List<String> contextFiles, Set<String> allowed)
   {
     String issSubId = (String) http.getAttribute(Aether.SessionAccountID);
     if (issSubId == null)
     {
       AetherWebSocket.notify(http.getId(), "Please sign in to use the AI assistant.");
-      return;
+      return null;
     }
     String wd = (String) http.getAttribute("workingDirectory");
     String chatId = (String) http.getAttribute("currentChatSessionId");
@@ -210,13 +216,13 @@ public class RunManager
       if (!active.includeHistory)
       {
         AetherWebSocket.notify(http.getId(), "A command is still running in this chat. Wait for it or stop it first.");
-        return;
+        return null;
       }
       // The pictures of a turn are fixed when it starts: a later one is named, so the AI can look at it itself
       String said = msg;
       for (String p : pictures) said = (said == null ? "" : said) + "\n[Picture attached: " + ing.aether.tools.ai.AITools.resolveRelativePath(http, p) + "]";
       steer(active, said, mode, clientId);
-      return;
+      return null;
     }
 
     // Image agents: the image model and pane settings travel with every message; the run snapshots them
@@ -240,7 +246,8 @@ public class RunManager
     String thinking = (String) data.get("thinking_mode");
 
     AgentRun run = newRun(http, issSubId, wd, chatId);
-    if (run == null) return;
+    if (run == null) return null;
+    if (allowed != null) run.alwaysAllow.addAll(allowed);
     run.agentId = agentRef;
     run.model = modelId;
     run.thinkingMode = thinking;
@@ -275,6 +282,7 @@ public class RunManager
         emit(run.runId, Map.of("type", "chat_error", "error", "Error: " + e.getMessage()), true);
       }
     });
+    return run.runId;
   }
 
   private static AgentRun newRun(WebSession http, String issSubId, String wd, String chatId)

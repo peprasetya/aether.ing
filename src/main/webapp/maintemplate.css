@@ -3545,3 +3545,8 @@ dialog.quick-open {
   .code-header button { min-height: 32px; }
   .menu-btn { min-width: 40px; min-height: 40px; }
 }
+
+.runs-dropdown-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.schedule-row { flex-wrap: wrap; gap: 8px; }
+.schedule-row small { color: var(--text-secondary); }
+.schedule-actions, .schedule-when { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }

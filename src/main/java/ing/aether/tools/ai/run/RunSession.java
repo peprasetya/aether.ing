@@ -128,6 +128,8 @@ public class RunSession implements WebSession
     {
       try
       {
+        // The session a schedule starts from is known like a browser's, and may be this very one
+        if (s instanceof RunSession) continue;
         if (!chatId.equals(s.getAttribute("currentChatSessionId"))) continue;
         if (wd != null && !wd.equals(s.getAttribute("workingDirectory"))) continue;
         if (value == null) s.removeAttribute(name);

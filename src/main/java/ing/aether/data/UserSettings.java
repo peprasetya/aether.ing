@@ -328,6 +328,45 @@ public class UserSettings
     try { save(issSubId); } catch (Exception e) { System.out.println("UserSettings: push subscription removal not saved: " + e.getMessage()); }
   }
 
+  // Whether the settings could be read; before that every list here is empty
+  public static boolean isLoaded(String issSubId)
+  {
+    return getSettings(issSubId) != null;
+  }
+
+  // AI runs that start by themselves (see Scheduler): {id, name, prompt, agent, model, thinking, workingDir, days, time,
+  // zone, edits, enabled, server, last, lastRun}
+  @SuppressWarnings("unchecked")
+  public static List<Map<String, Object>> getSchedules(String issSubId)
+  {
+    Map<String, Object> settings = getSettings(issSubId);
+    List<Map<String, Object>> out = new ArrayList<>();
+    if (settings == null) return out;
+    Object kept = settings.get("schedules");
+    Iterable<?> iter = kept instanceof Object[] ? Arrays.asList((Object[]) kept) : kept instanceof Iterable ? (Iterable<?>) kept : null;
+    if (iter != null) for (Object o : iter) if (o instanceof Map && ((Map<String, Object>) o).get("id") != null) out.add((Map<String, Object>) o);
+    return out;
+  }
+
+  public static synchronized void saveSchedules(String issSubId, List<Map<String, Object>> schedules) throws Exception
+  {
+    Map<String, Object> settings = getSettings(issSubId);
+    if (settings == null) throw new Exception("User settings not loaded (is Google Drive reachable?)");
+    settings.put("schedules", new ArrayList<>(schedules));
+    save(issSubId);
+  }
+
+  public static synchronized void noteScheduleRun(String issSubId, String id, String runId)
+  {
+    List<Map<String, Object>> all = getSchedules(issSubId);
+    for (Map<String, Object> s : all) if (id.equals(s.get("id")))
+    {
+      s.put("last", System.currentTimeMillis());
+      s.put("lastRun", runId);
+    }
+    try { saveSchedules(issSubId, all); } catch (Exception e) { System.out.println("UserSettings: last run of a schedule not saved: " + e.getMessage()); }
+  }
+
   // Names of the voices this user added to the shared voice library: they may delete those again
   public static List<String> getVoices(String issSubId)
   {

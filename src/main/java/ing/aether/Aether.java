@@ -145,6 +145,7 @@ public class Aether
     // Runs interrupted by the previous shutdown come back as parked, resumable runs
     ing.aether.tools.ai.run.RunManager.init();
     SessionStore.start();
+    ing.aether.tools.ai.run.Scheduler.start();
     System.out.println("Aether Initialize, version: "+version);
   }
 
@@ -153,6 +154,7 @@ public class Aether
     if (!started) return;
     started=false;
     // Logins are written while the user data is still in memory
+    ing.aether.tools.ai.run.Scheduler.stop();
     SessionStore.stop();
     SessionTracker.shutdown();
   }

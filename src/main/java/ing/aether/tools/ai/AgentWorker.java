@@ -20,6 +20,7 @@ import ing.aether.data.PathMap;
 import ing.aether.socket.AetherWebSocket;
 import ing.aether.tools.ai.run.AgentRun;
 import ing.aether.tools.ai.run.RunUndo;
+import ing.aether.tools.ai.run.Scheduler;
 import ing.aether.tools.ai.run.RunManager;
 import ing.aether.tools.ai.run.RunPolicy;
 import ing.aether.tools.ai.run.StopGates;
@@ -632,7 +633,9 @@ public class AgentWorker
       try 
       {
         WebSession liveSession = SessionTracker.getSessionById(httpSessionId);
-        if (liveSession != null) saveAiConfig(liveSession, model, thinkingMode, persistAgentId);
+        // A schedule names its own agent and model: the choice of the person working in the project stays
+        AgentRun started = RunManager.get(httpSessionId);
+        if (liveSession != null && (started == null || !Scheduler.CLIENT.equals(started.originClientId))) saveAiConfig(liveSession, model, thinkingMode, persistAgentId);
       } 
       catch (Exception e) 
       { 
@@ -990,6 +993,28 @@ public class AgentWorker
     loadAiConfig(session);
   }
 
+  // A new, empty chat of the project, for a run that nobody is watching (Scheduler)
+  @SuppressWarnings("unchecked")
+  public static void addChat(WebSession session, String id, String title) throws Exception
+  {
+    atomicConfigWrite(session, session.getAttribute("workingDirectory") + "/aether.ing.json", (s, config) ->
+    {
+      List<Map<String, Object>> sessions = new ArrayList<>();
+      Object[] kept = (Object[]) config.get("sessions");
+      if (kept != null) for (Object o : kept) sessions.add((Map<String, Object>) o);
+      Map<String, Object> chat = new HashMap<>();
+      chat.put("id", id);
+      chat.put("created", System.currentTimeMillis());
+      chat.put("updated", System.currentTimeMillis());
+      chat.put("history", new ArrayList<>());
+      chat.put("title", title);
+      chat.put("scheduled", Boolean.TRUE);
+      sessions.add(0, chat);
+      config.put("sessions", sessions.toArray());
+    });
+    session.setAttribute("chatHistory", new ArrayList<Map<String, Object>>());
+  }
+
   public static void saveAiConfig(WebSession session, String model, String thinkingMode, String agentId)
   {
     String workingDir = (String) session.getAttribute("workingDirectory");
@@ -1109,7 +1134,10 @@ public class AgentWorker
         {
           Map<String, Object> sess = (Map<String, Object>) o;
           long updated = sess.get("updated") instanceof Number ? ((Number) sess.get("updated")).longValue() : 0;
-          if (latest == null || updated > latestUpdated) { latest = sess; latestUpdated = updated; }
+          // The chats of schedules wait in the list; a project opens with the last conversation of its user
+          boolean own = !Boolean.TRUE.equals(sess.get("scheduled"));
+          boolean ownBefore = latest != null && !Boolean.TRUE.equals(latest.get("scheduled"));
+          if (latest == null || own && !ownBefore || own == ownBefore && updated > latestUpdated) { latest = sess; latestUpdated = updated; }
         }
         return applySessionToAttributes(session, latest);
       }

@@ -102,6 +102,7 @@ public class SessionTracker
     }
     // User settings live in the user's own Drive (aether.ing.setting.json); load them and register their providers
     ing.aether.data.UserSettings.ensureLoaded(issSubId, (String) session.getAttribute(Aether.SessionEmail));
+    if (ing.aether.data.UserSettings.isLoaded(issSubId)) ing.aether.tools.ai.run.Scheduler.sync(issSubId, (String) session.getAttribute(Aether.SessionEmail), (String) session.getAttribute(Aether.SessionLoginProvider));
   }
 
   public static boolean registerGoogleProvider(String issSubId, String email, String refreshToken)
