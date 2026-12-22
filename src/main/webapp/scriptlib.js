@@ -355,6 +355,9 @@ function clearSessionState(keepPanel)
   window.expandTarget = null;
   showView('browser');
   if (!keepPanel) clearPanel(false);
+  // The next user of this page gets a connection and a chat of their own
+  webDisconnect();
+  renderChatHistory(null);
 }
 
 let messageListener=false;
@@ -406,54 +409,6 @@ window.addEventListener("DOMContentLoaded",function()
  header=document.getElementById('header');
  panel=document.getElementById('panel');
 });
-function renderChatHistory()
-{
-  const history = document.getElementById('chat-history');
-  if (!history) return;
-  const messages = history.querySelectorAll('.msg');
-  messages.forEach(msg => {
-    const contentDiv = msg.querySelector('.msg-content');
-    if (contentDiv && !msg.dataset.rendered)
-    {
-      const raw = contentDiv.innerHTML;
-      msg.dataset.raw = raw;
-      contentDiv.innerHTML = mdToHtml(raw);
-      msg.dataset.rendered = "true";
-    }
-    const thinkDiv = msg.querySelector('.thinking-content');
-    if (thinkDiv && !msg.dataset.renderedThinking)
-    {
-      thinkDiv.innerHTML = mdToHtml(thinkDiv.innerHTML);
-      msg.dataset.renderedThinking = "true";
-    }
-    
-    // Add copy button to meta if missing
-    const meta = msg.querySelector('.msg-meta');
-    if (meta && !meta.querySelector('.copy-msg-btn'))
-    {
-      const copyBtn = document.createElement('button');
-      copyBtn.className = 'copy-msg-btn';
-      copyBtn.title = 'Copy Message';
-      copyBtn.textContent = '📋';
-      copyBtn.onclick = function(e) {
-        e.stopPropagation();
-        let content = msg.dataset.raw || (contentDiv ? contentDiv.innerText : "");
-        let role = msg.classList.contains('user') ? 'user' : 'ai';
-        let textToCopy = content;
-        if (role === 'user')
-        {
-          const prefixMatch = content.match(/^\*\*(.*?)\*\*: /);
-          if (prefixMatch) textToCopy = content.substring(prefixMatch[0].length);
-        }
-        navigator.clipboard.writeText(textToCopy).then(() => {
-          showNotification("Copied to clipboard");
-        });
-      };
-      meta.appendChild(copyBtn);
-    }
-  });
-}
-
 function initMenu()
 {
  if(!menu)menu=document.getElementById('menu');
@@ -495,7 +450,6 @@ function initMenu()
  }
  if (typeof onAgentChange === 'function') onAgentChange();
  restoreAIConfig();
- renderChatHistory();
  if (typeof requestChatSyncIfEmpty === 'function') requestChatSyncIfEmpty();
 }
 
@@ -686,6 +640,7 @@ function clearGhostText() {
 function insertPrompt(text) {
   const chatInput = document.querySelector('.chat-input');
   if (chatInput) chatInput.value = text;
+  growChatInput();
 }
 
 function toggleFolder(element) {
@@ -2909,7 +2864,8 @@ function clearChat()
   const history = document.getElementById('chat-history');
   if (history)
   {
-    history.innerHTML = '<div class="msg ai">Aether AI initialized.</div>';
+    history.textContent = '';
+    history.appendChild(chatStart());
   }
   wsSend(JSON.stringify({ type: 'clear_chat' }));
 }
@@ -3358,7 +3314,7 @@ function showDecisionCard(data)
   {
     header.textContent = '🏁 Final approval';
     var msg = document.createElement('div');
-    msg.innerHTML = mdToHtml(data.message || '');
+    renderChatText(msg, data.message || '');
     body.appendChild(msg);
     if (data.changes && data.changes.length)
     {
@@ -3550,41 +3506,78 @@ let aiAgents = [];
 let aiModels = [];
 let wasAtBottom = true;
 
-function isAtBottom(el)
+// The chat stays at its end while answers grow, the status line comes and goes or a picture loads, until the user
+// scrolls up; back at the end it follows again. wasAtBottom says which of the two it is
+function isAtBottom()
 {
-  var threshold = 20;
-  return el.scrollHeight - el.scrollTop - el.clientHeight < threshold;
+  return wasAtBottom;
 }
 
 function scrollToBottomIfWatching(el)
 {
-  if (wasAtBottom)
-  {
-    el.scrollTop = el.scrollHeight;
-  }
+  if (!el) return;
+  if (wasAtBottom) el.scrollTop = el.scrollHeight;
+  else showChatDown();
+}
+
+// The button that leads back to the end; it says so when the AI waits for an answer down there
+function showChatDown()
+{
+  const history = document.getElementById('chat-history');
+  const button = document.getElementById('chat-down');
+  if (!history || !button) return;
+  const far = history.scrollHeight - history.scrollTop - history.clientHeight;
+  const waiting = !!history.querySelector('.patch-actions, .question-actions');
+  button.classList.toggle('hidden', wasAtBottom || far < 60);
+  button.classList.toggle('attention', waiting);
+  button.textContent = waiting ? '↓ The AI waits for you' : '↓';
+}
+
+function chatToEnd()
+{
+  const history = document.getElementById('chat-history');
+  if (!history) return;
+  wasAtBottom = true;
+  history.scrollTop = history.scrollHeight;
+  showChatDown();
+}
+
+// What an empty chat shows
+function chatStart()
+{
+  const div = document.createElement('div');
+  div.className = 'msg ai chat-start';
+  div.textContent = 'Ask about the open file or the whole project, or give the AI something to do.';
+  return div;
 }
 
 function initAI()
 {
   webSocketInit('aetherui', onAIWsOpen, onAIWsMessage, onAIWsClose);
 
-  // Track scroll on chat-history to detect if user scrolled up
   var history = document.getElementById('chat-history');
-  if (history)
+  if (!history || history.dataset.followed) return;
+  history.dataset.followed = '1';
+  let last = 0;
+  history.addEventListener('scroll', function()
   {
-    history.addEventListener('scroll', function() {
-      wasAtBottom = isAtBottom(history);
-    });
-  }
+    const top = history.scrollTop;
+    if (history.scrollHeight - top - history.clientHeight < 40) wasAtBottom = true;
+    else if (top < last) wasAtBottom = false; // only the user scrolls up
+    last = top;
+    showChatDown();
+  }, { passive: true });
+  const stay = function() { if (wasAtBottom) history.scrollTop = history.scrollHeight; };
+  if (window.ResizeObserver) new ResizeObserver(stay).observe(history);
+  history.addEventListener('load', stay, true);
+  history.addEventListener('click', onChatClick);
 }
 
 function chatPaneIsEmpty()
 {
   var el = document.getElementById('chat-history');
   if (!el) return false;
-  var msgs = el.querySelectorAll('.msg');
-  if (msgs.length === 0) return true;
-  return msgs.length === 1 && msgs[0].textContent.indexOf('Aether AI initialized') !== -1;
+  return el.querySelectorAll('.msg:not(.chat-start)').length === 0;
 }
 
 // Pull-model recovery: an empty chat pane asks the server for history, closing every load-order race
@@ -4196,9 +4189,31 @@ function reuseInChat(text)
   const input = document.getElementById('chat-input');
   if (!input) return;
   input.value = text;
+  growChatInput();
   input.focus();
   input.setSelectionRange(text.length, text.length);
 }
+
+// The message box is as high as its text, up to a third of the window
+function growChatInput()
+{
+  const input = document.getElementById('chat-input');
+  if (!input) return;
+  input.style.height = 'auto';
+  input.style.height = Math.max(42, Math.min(input.scrollHeight + 2, window.innerHeight / 3)) + 'px';
+}
+
+document.addEventListener('input', function(e) { if (e.target && e.target.id === 'chat-input') growChatInput(); });
+// Enter sends, Shift+Enter starts a new line. A touch keyboard has no Shift+Enter: there Enter is a new line and the
+// button sends. Enter that only confirms a word of an input method (Chinese, Japanese) is left alone
+document.addEventListener('keydown', function(e)
+{
+  if (!e.target || e.target.id !== 'chat-input' || e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+  const touch = window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+  if (e.shiftKey || e.altKey || (touch && !e.ctrlKey && !e.metaKey)) return;
+  e.preventDefault();
+  sendChatMessage();
+});
 
 // A saved non-chatlog command: the request as the user sent it, then its result as it was delivered
 function renderCommandEntry(entry, timeStr)
@@ -4456,73 +4471,64 @@ function refreshTreeExplorer()
   makeRequest('tree/' + encodePath(window.workingDir), '', false);
 }
 
+// One card per tool call: what is done, whether it worked, and the details on request
+function toolDetails(args)
+{
+  if (args === null || typeof args !== 'object') return args === undefined || args === null ? '' : String(args);
+  return Object.keys(args).map(function(key)
+  {
+    const value = args[key];
+    const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+    return key + ':' + (String(text).indexOf('\n') >= 0 ? '\n' : ' ') + text;
+  }).join('\n');
+}
+
+// What the AI wrote (a file's content, a path, a command) and what a tool answered (a web page, an MCP server) is
+// shown as text, never read as markup
 function appendToolCall(name, args, log, sub)
 {
   const history = document.getElementById('chat-history');
-  if (!history) return;
-  wasAtBottom = isAtBottom(history);
-  const div = document.createElement('div');
-  div.className = 'msg tool-call';
-  if (sub) div.classList.add('sub-tool');
-  div.style.color = '#ff5555';
-  div.style.backgroundColor = 'rgba(255, 85, 85, 0.05)';
-  div.style.padding = '8px';
-  div.style.borderRadius = '4px';
-  div.style.borderLeft = '3px solid #ff5555';
-  div.style.opacity = '0.8';
-  div.style.marginBottom = '5px';
-  var toolLog = (sub ? '↳ ' : '') + (log || ('🛠️ Calling tool: ' + name));
-  // What the AI wrote (a file's content, a path, a command) is shown as text, never read as markup
-  var header = document.createElement('div');
-  header.className = 'tool-header';
-  header.textContent = toolLog;
-  var argsDiv = document.createElement('div');
-  argsDiv.className = 'tool-args';
-  argsDiv.style.fontSize = '0.8em';
-  argsDiv.style.opacity = '0.8';
-  argsDiv.style.marginLeft = '20px';
-  argsDiv.textContent = typeof args === 'string' ? args : JSON.stringify(args);
-  div.appendChild(header);
-  div.appendChild(argsDiv);
-  history.appendChild(div);
+  if (!history) return null;
+  const card = document.createElement('div');
+  card.className = 'msg tool-call running' + (sub ? ' sub-tool' : '');
+  card.dataset.tool = name;
+  const line = document.createElement('button');
+  line.type = 'button';
+  line.className = 'tool-line';
+  line.title = 'Show what the tool was given';
+  const title = document.createElement('span');
+  title.className = 'tool-title';
+  title.textContent = (sub ? '↳ ' : '') + (log || name);
+  line.appendChild(title);
+  const details = document.createElement('pre');
+  details.className = 'tool-args hidden';
+  details.textContent = toolDetails(args);
+  line.onclick = function() { details.classList.toggle('hidden'); };
+  card.appendChild(line);
+  card.appendChild(details);
+  history.appendChild(card);
   scrollToBottomIfWatching(history);
+  return card;
 }
 
-function appendToolResult(name, result, isError, sub)
+// log: how the call was described, when only the saved history knows it
+function appendToolResult(name, result, isError, sub, log)
 {
   const history = document.getElementById('chat-history');
   if (!history) return;
-  wasAtBottom = isAtBottom(history);
-  const div = document.createElement('div');
-  div.className = 'msg tool-result';
-  if (sub) div.classList.add('sub-tool');
-  if (isError)
+  let card = Array.from(history.querySelectorAll('.tool-call.running')).find(function(c) { return c.dataset.tool === name && c.classList.contains('sub-tool') === !!sub; });
+  if (!card) card = appendToolCall(name, null, log, sub);
+  else if (log) card.querySelector('.tool-title').textContent = log;
+  card.classList.remove('running');
+  card.classList.add(isError ? 'failed' : 'done');
+  const text = String(result === undefined || result === null ? '' : result).replace(/^[✅❌]\s*/u, '');
+  if (text)
   {
-    div.style.color = '#ff5555';
-    div.style.backgroundColor = 'rgba(255, 85, 85, 0.05)';
-    div.style.borderLeft = '3px solid #ff5555';
+    const outcome = document.createElement('div');
+    outcome.className = 'tool-outcome';
+    outcome.textContent = text;
+    card.insertBefore(outcome, card.querySelector('.tool-args'));
   }
-  else
-  {
-    div.style.color = '#55ff55';
-    div.style.backgroundColor = 'rgba(85, 255, 85, 0.05)';
-    div.style.borderLeft = '3px solid #55ff55';
-  }
-  div.style.fontSize = '0.9em';
-  div.style.padding = '5px 8px';
-  div.style.borderRadius = '4px';
-  div.style.opacity = '0.8';
-  div.style.marginBottom = '10px';
-  // A tool's name and answer come from the AI or from outside (a web page, an MCP server): text, never markup
-  var resHeader = document.createElement('div');
-  resHeader.className = 'tool-res-header';
-  var toolName = document.createElement('b');
-  toolName.textContent = name;
-  resHeader.appendChild(document.createTextNode((sub ? '↳ ' : '') + (isError ? '❌' : '✅') + ' Tool '));
-  resHeader.appendChild(toolName);
-  resHeader.appendChild(document.createTextNode(' responded: ' + result));
-  div.appendChild(resHeader);
-  history.appendChild(div);
   scrollToBottomIfWatching(history);
 }
 
@@ -4583,6 +4589,7 @@ function insertAtCursor(text, target)
     if (chatInput)
     {
       chatInput.value = text;
+      growChatInput();
       chatInput.focus();
     }
     return;
@@ -4819,14 +4826,16 @@ function sendChatMessage(message, commandId, commandLabel)
   let displayMsg = msg;
   if (commandLabel) displayMsg = msg ? '**' + commandLabel + '**: ' + msg : '**' + commandLabel + '**';
 
+  const start = document.querySelector('#chat-history .chat-start');
+  if (start) start.remove();
   if (displayMsg) appendMessage('user', displayMsg);
   if (input) input.value = '';
+  growChatInput();
 
   const history = document.getElementById('chat-history');
   if (history)
   {
-    history.scrollTop = history.scrollHeight;
-    wasAtBottom = true;
+    chatToEnd();
   }
 
   const selectedText = editor ? editor.getSelection() : '';
@@ -4919,7 +4928,10 @@ function setAiWorking(working)
     if (interruptBtn) interruptBtn.classList.add('hidden');
     if (input) input.placeholder = 'Ask AI...';
     stopAiStatus();
+    // Calls that never got an answer (the run was stopped)
+    document.querySelectorAll('#chat-history .tool-call.running').forEach(function(card) { card.classList.remove('running'); });
   }
+  growChatInput(); // the hint in the empty box differs in length
 }
 
 function respondPermission(granted, always)
@@ -5425,31 +5437,167 @@ function escapeHtml(text)
   return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
-function mdToHtml(md)
+// ----- Text in the chat -----
+// Markdown as the viewer draws it (marked, then the same whitelist), with two differences: HTML in a message is text to
+// be read, and nothing is loaded from other sites by itself. A picture address the AI was talked into could otherwise
+// carry what it knows to a stranger's server, without a click
+const CHAT_CODE_NAMES = { python: 'py', python3: 'py', javascript: 'js', node: 'js', typescript: 'ts', shell: 'sh', console: 'sh', terminal: 'sh', zsh: 'sh', 'c++': 'cpp', 'c#': 'cs', csharp: 'cs', golang: 'go', rust: 'rs', ruby: 'rb', kotlin: 'kt', perl: 'pl', haskell: 'hs', powershell: 'ps1', markdown: 'md', docker: 'dockerfile', objectivec: 'm', text: 'txt', plaintext: 'txt' };
+const CHAT_HIGHLIGHT_LIMIT = 30000;
+let chatMarked = null;
+
+function chatNodes(text)
 {
-  if (!md) return "";
-  let html = md
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/\*\*(.*?)\*\*/g, '<b>$1</b>')
-    .replace(/\*(.*?)\*/g, '<i>$1</i>')
-    .replace(/`(.*?)`/g, '<code>$1</code>')
-    .replace(/^### (.*)$/gm, '<h3>$1</h3>')
-    .replace(/^## (.*)$/gm, '<h2>$1</h2>')
-    .replace(/^# (.*)$/gm, '<h1>$1</h1>')
-    .replace(/^\s*\n\* (.*)/gm, '<ul>\n<li>$1</li>\n</ul>')
-    .replace(/<\/ul>\n<ul>/g, '');
-  
-  let openCount = (html.match(/```/g) || []).length;
-  if (openCount % 2 !== 0) html += '\n```';
-  
-  html = html.replace(/```(\w+)?\r?\n([\s\S]*?)```/g, (match, lang, code) => '<div class="code-block-wrapper"><div class="code-header">' + (lang || 'code') + '</div><pre><code>' + code + '</code></pre></div>');
-  html = html.replace(/\r?\n/g, '<br>');
-  html = html
-    .replace(/<(h1|h2|h3|ul|li|pre|div)><br>/g, '<$1>')
-    .replace(/<br><\/(h1|h2|h3|ul|li|pre|div)>/g, '</$1>');
-  return html;
+  const out = document.createDocumentFragment();
+  let html = null;
+  if (window.marked) try
+  {
+    if (!chatMarked) chatMarked = new window.marked.Marked({ gfm: true, breaks: true, renderer: { html: function(token) { return /^<br\s*\/?>$/i.test(token.text.trim()) ? '<br>' : escapeHtml(token.text); }, code: function(token) { return '<pre lang="' + escapeHtml((token.lang || '').split(/[\s,{:]/)[0]) + '"><code>' + escapeHtml(token.text) + '</code></pre>'; } } });
+    html = chatMarked.parse(text);
+  }
+  catch (e) { console.log('Message not rendered:', e); }
+  if (html === null)
+  {
+    out.appendChild(document.createTextNode(text));
+    return out;
+  }
+  const body = new DOMParser().parseFromString(html, 'text/html').body;
+  sanitizeMarkdownNode(body);
+  prepareChatMarkdown(body);
+  while (body.firstChild) out.appendChild(body.firstChild);
+  return out;
+}
+
+function renderChatText(el, text)
+{
+  el.textContent = '';
+  if (text) el.appendChild(chatNodes(text));
+}
+
+function prepareChatMarkdown(root)
+{
+  const doc = root.ownerDocument;
+  Array.from(root.querySelectorAll('img, video, audio')).forEach(function(el)
+  {
+    const src = el.getAttribute('src') || '';
+    const own = src && !markdownUrlScheme(src) && src.indexOf('//') !== 0 ? resolveToolPath(decodeLink(src)) : null;
+    if (own && el.localName === 'img' && isImageFile(own))
+    {
+      el.setAttribute('src', imageUrlFor(own));
+      el.setAttribute('loading', 'lazy');
+      el.className = 'chat-image-thumb';
+      el.setAttribute('data-chat-file', own);
+      return;
+    }
+    const link = doc.createElement('a');
+    link.setAttribute('href', src);
+    link.textContent = '🖼 ' + (el.getAttribute('alt') || src || 'picture');
+    el.parentNode.replaceChild(link, el);
+  });
+  Array.from(root.querySelectorAll('a[href]')).forEach(function(a)
+  {
+    const href = a.getAttribute('href').trim();
+    const scheme = markdownUrlScheme(href);
+    if (scheme === 'http' || scheme === 'https' || scheme === 'mailto' || scheme === 'tel')
+    {
+      a.setAttribute('target', '_blank');
+      a.setAttribute('rel', 'noopener noreferrer');
+      a.setAttribute('title', href);
+      return;
+    }
+    a.removeAttribute('href');
+    if (scheme || href.indexOf('//') === 0 || href.charAt(0) === '#' || !window.workingDir) return;
+    a.setAttribute('href', '#');
+    a.setAttribute('data-chat-file', resolveToolPath(decodeLink(href.split(/[?#]/)[0])));
+  });
+  Array.from(root.querySelectorAll('table')).forEach(function(table)
+  {
+    const box = doc.createElement('div');
+    box.className = 'chat-table';
+    table.parentNode.replaceChild(box, table);
+    box.appendChild(table);
+  });
+  Array.from(root.querySelectorAll('pre')).forEach(function(pre)
+  {
+    const code = pre.querySelector('code');
+    const text = (code || pre).textContent.replace(/\n$/, '');
+    const lang = pre.getAttribute('lang') || '';
+    const box = doc.createElement('div');
+    box.className = 'code-block-wrapper';
+    const head = doc.createElement('div');
+    head.className = 'code-header';
+    const label = doc.createElement('span');
+    label.textContent = lang || 'code';
+    head.appendChild(label);
+    [['code-copy', 'Copy'], ['code-insert', 'Insert']].forEach(function(b)
+    {
+      const button = doc.createElement('button');
+      button.setAttribute('type', 'button');
+      button.className = b[0];
+      button.textContent = b[1];
+      if (b[0] === 'code-insert') button.setAttribute('title', 'Put it into the open file, at the cursor');
+      head.appendChild(button);
+    });
+    const show = doc.createElement('pre');
+    show.className = 'cm-s-aether';
+    const name = lang.toLowerCase();
+    const key = languageKey('x.' + (CHAT_CODE_NAMES[name] || name)) || languageKey(CHAT_CODE_NAMES[name] || name);
+    const mode = key && window.CodeMirror && EDITOR_LANGUAGES[key] !== 'prose' ? knownMode(EDITOR_LANGUAGES[key]) : null;
+    if (key && EDITOR_LANGUAGES[key] !== 'text/plain' && EDITOR_LANGUAGES[key] !== 'prose' && !mode) loadLanguages(function() {});
+    if (mode && CodeMirror.runMode && text.length < CHAT_HIGHLIGHT_LIMIT) CodeMirror.runMode(text, mode, function(token, style)
+    {
+      if (!style)
+      {
+        show.appendChild(doc.createTextNode(token));
+        return;
+      }
+      const span = doc.createElement('span');
+      span.className = 'cm-' + style.replace(/ +/g, ' cm-');
+      span.textContent = token;
+      show.appendChild(span);
+    });
+    else show.textContent = text;
+    box.appendChild(head);
+    box.appendChild(show);
+    pre.parentNode.replaceChild(box, pre);
+  });
+}
+
+function decodeLink(href)
+{
+  try { return decodeURIComponent(href); } catch (e) { return href; }
+}
+
+// Clicks inside messages: files of the project, and the buttons of a code block
+function onChatClick(e)
+{
+  const target = e.target.closest ? e.target.closest('[data-chat-file], .code-copy, .code-insert') : null;
+  if (!target) return;
+  e.preventDefault();
+  if (target.dataset.chatFile)
+  {
+    openFileInEditor(target.dataset.chatFile);
+    return;
+  }
+  const code = target.closest('.code-block-wrapper').querySelector('pre').textContent;
+  if (target.classList.contains('code-insert')) insertAtCursor(code, 'cursor');
+  else navigator.clipboard.writeText(code).then(function() { showNotification('Copied to clipboard'); });
+}
+
+// An answer that is still being written is drawn a few times a second, less often the longer drawing takes
+function drawChatSoon(msg)
+{
+  if (msg.drawTimer) return;
+  msg.drawTimer = setTimeout(function()
+  {
+    msg.drawTimer = null;
+    const began = performance.now();
+    const think = msg.querySelector('.thinking-content');
+    if (think && msg.dataset.rawThinking) renderChatText(think, msg.dataset.rawThinking);
+    const content = msg.querySelector('.msg-content');
+    if (content && msg.dataset.raw) renderChatText(content, msg.dataset.raw);
+    msg.drawCost = performance.now() - began;
+    scrollToBottomIfWatching(document.getElementById('chat-history'));
+  }, Math.max(60, Math.min(1500, (msg.drawCost || 0) * 6)));
 }
 
 function appendMessage(role, content, thinking, timeStr, model)
@@ -5466,10 +5614,12 @@ function appendMessage(role, content, thinking, timeStr, model)
   let html = '<div class="msg-meta"><span class="msg-role-time"><span class="msg-role">' + escapeHtml(roleName) + '</span><span class="msg-time">' + time + '</span></span><span class="msg-actions"><button class="reuse-msg-btn" title="Reuse in chat input">↩</button><button class="copy-msg-btn" title="Copy Message">📋</button></span></div>';
 
   if (thinking)
-    html += '<div class="thinking-block collapsed" onclick="this.classList.toggle(\'collapsed\')"><div class="thinking-header" onclick="event.stopPropagation(); this.closest(\'.thinking-block\').classList.toggle(\'collapsed\');">Thought Process ▾</div><div class="thinking-content">' + mdToHtml(thinking) + '</div></div>';
+    html += '<div class="thinking-block collapsed" onclick="this.classList.toggle(\'collapsed\')"><div class="thinking-header" onclick="event.stopPropagation(); this.closest(\'.thinking-block\').classList.toggle(\'collapsed\');">Thought Process ▾</div><div class="thinking-content"></div></div>';
 
-  html += '<div class="msg-content">' + mdToHtml(content) + '</div>';
+  html += '<div class="msg-content"></div>';
   msgDiv.innerHTML = html;
+  if (thinking) renderChatText(msgDiv.querySelector('.thinking-content'), thinking);
+  renderChatText(msgDiv.querySelector('.msg-content'), content);
   
   // Read at click time: a live-streamed reply starts empty and grows in dataset.raw
   function messageText()
@@ -5518,8 +5668,9 @@ function appendToLastMessage(delta, thinking, model)
   if (lastMsg && lastMsg.id === 'variants-receiving')
     lastMsg = lastMsg.previousElementSibling;
 
-  if (!lastMsg || !lastMsg.classList.contains('ai') || lastMsg.classList.contains('receiving-toggle'))
-    lastMsg = appendMessage('ai', '', thinking, null, model);
+  // Cards (an approval, a question, a review) look like messages of the AI but hold no text of its own
+  if (!lastMsg || !lastMsg.classList.contains('ai') || lastMsg.classList.contains('receiving-toggle') || !lastMsg.querySelector('.msg-content'))
+    lastMsg = appendMessage('ai', '', null, null, model);
 
   if (model)
   {
@@ -5558,7 +5709,7 @@ function appendToLastMessage(delta, thinking, model)
       // The server streams thinking incrementally; accumulate the raw text and re-render
       if (!lastMsg.dataset.rawThinking) lastMsg.dataset.rawThinking = "";
       lastMsg.dataset.rawThinking += thinking;
-      thinkContent.innerHTML = mdToHtml(lastMsg.dataset.rawThinking);
+      drawChatSoon(lastMsg);
     }
   }
 
@@ -5570,7 +5721,7 @@ function appendToLastMessage(delta, thinking, model)
       // We buffer the raw markdown content to re-render as HTML correctly
       if (!lastMsg.dataset.raw) lastMsg.dataset.raw = "";
       lastMsg.dataset.raw += delta;
-      contentDiv.innerHTML = mdToHtml(lastMsg.dataset.raw);
+      drawChatSoon(lastMsg);
     }
   }
 
@@ -5582,7 +5733,8 @@ function renderChatHistory(history)
   const historyEl = document.getElementById('chat-history');
   if (!historyEl) return;
   
-  historyEl.innerHTML = history && history.length > 0 ? "" : '<div class="msg ai">Aether AI initialized.</div>';
+  historyEl.textContent = '';
+  if (!history || !history.length) historyEl.appendChild(chatStart());
   
   if (history)
   {
@@ -5594,7 +5746,7 @@ function renderChatHistory(history)
       
       if (role === 'tool')
       {
-         appendToolResult(msg.tool, msg.log_summary || msg.content, !!msg.error);
+         appendToolResult(msg.tool, msg.log_summary || msg.content, !!msg.error, false, msg.log_action);
       }
       else if (role === 'command')
       {
@@ -5616,8 +5768,7 @@ function renderChatHistory(history)
     });
   }
   
-  historyEl.scrollTop = historyEl.scrollHeight;
-  wasAtBottom = true;
+  chatToEnd();
 }
 
 function onChatDone() 
@@ -5629,7 +5780,7 @@ function renderAiStats(stats)
   const history = document.getElementById('chat-history');
   if (!history) return;
   // The last AI message, even when a tool card or the receiving placeholder sits after it
-  const aiMsgs = history.querySelectorAll('.msg.ai');
+  const aiMsgs = Array.from(history.querySelectorAll('.msg.ai')).filter(function(m) { return m.querySelector('.msg-content'); });
   const lastMsg = aiMsgs.length ? aiMsgs[aiMsgs.length - 1] : null;
   if (!lastMsg) return;
   // A message gets exactly one stats block; a replayed chat_done must not stack another

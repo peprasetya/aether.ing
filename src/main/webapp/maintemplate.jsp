@@ -270,8 +270,9 @@
         <div class="todo-items" id="todo-items"></div>
       </div>
       <div class="chat-history" id="chat-history">
-        <div class="msg ai">Aether AI initialized.</div>
+        <div class="msg ai chat-start">Ask about the open file or the whole project, or give the AI something to do.</div>
       </div>
+      <div class="chat-down-row"><button type="button" id="chat-down" class="chat-down hidden" onclick="chatToEnd()" title="To the end of the chat">↓</button></div>
       <div class="chat-controls">
         <%-- Models and generation settings fold into one summary line, so the chat keeps its room on a phone --%>
         <div id="ai-options" class="ai-options">
@@ -367,7 +368,7 @@
           <div id="terminal-attach-text" class="selection-text"></div>
         </div>
         <div class="chat-input-area">
-          <textarea class="chat-input" id="chat-input" placeholder="Ask AI..."></textarea>
+          <textarea rows="1" class="chat-input" id="chat-input" placeholder="Ask AI..." title="Enter sends, Shift+Enter starts a new line"></textarea>
           <button class="send-btn" id="send-btn" onclick="sendChatMessage()">➤</button>
           <button class="send-btn hidden" id="steer-interrupt-btn" onclick="sendSteerInterrupt()" title="Interrupt the current answer and apply this message now">⚡</button>
           <button class="send-btn hidden" id="stop-btn" onclick="stopAiActivity()" title="Stop AI">⏹</button>

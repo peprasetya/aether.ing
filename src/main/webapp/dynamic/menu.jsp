@@ -67,34 +67,8 @@
      <option value="high">🧠 Thinking: high</option>
   </select>
 </replacehtml>
-<replacehtml id="chat-history">
-  <%
-     java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("HH:mm");
-     if (bean.getChatHistory().isEmpty()) {
-  %>
-    <div class="msg ai">Aether AI initialized.</div>
-  <% } else { %>
-    <% for (Map<String, Object> msg : bean.getChatHistory()) {
-         String role = (String)msg.get("role");
-         Object timeObj = msg.get("time");
-         String time = timeObj != null ? sdf.format(new java.util.Date((Long)timeObj)) : "";
-    %>
-      <div class="msg <%= AjaxText.html(role) %>">
-        <div class="msg-meta">
-          <span class="msg-role"><%= AjaxText.html("tool".equals(role) ? "🛠️ " + msg.get("tool") : role.toUpperCase()) %></span>
-          <span class="msg-time"><%= time %></span>
-        </div>
-        <% if (msg.get("thinking") != null && !((String)msg.get("thinking")).isEmpty()) { %>
-          <div class="thinking-block collapsed" onclick="this.classList.toggle('collapsed'); this.querySelector('.thinking-content').style.display = this.classList.contains('collapsed') ? 'none' : '';">
-            <div class="thinking-header" onclick="event.stopPropagation(); this.closest('.thinking-block').classList.toggle('collapsed'); this.nextElementSibling.style.display = this.closest('.thinking-block').classList.contains('collapsed') ? 'none' : '';">Thought Process ▾</div>
-            <div class="thinking-content" style="display:none;"><%= AjaxText.html(msg.get("thinking")) %></div>
-          </div>
-        <% } %>
-        <div class="msg-content"><%= AjaxText.html(msg.get("content")) %></div>
-      </div>
-    <% } %>
-  <% } %>
-</replacehtml>
+<%-- The chat is not here: it comes over the WebSocket (requestChatSyncIfEmpty), so an answer being written survives
+     a refresh of the explorer --%>
 <replacehtml id="profile-menu-container">
       <div id="profile-dropdown" class="profile-dropdown">
         <% if (bean.isAdmin()) { %>
@@ -207,7 +181,6 @@ document.body.classList.remove('show-footer');
   window.thinkingInfo = <%=thinkingInfoJson%>;
   if (typeof updateActionButtons === 'function') updateActionButtons();
   if (typeof restoreAIConfig === 'function') restoreAIConfig();
-  if (typeof renderChatHistory === 'function') renderChatHistory();
 })();
 
 if (typeof initEditor === 'function') initEditor();

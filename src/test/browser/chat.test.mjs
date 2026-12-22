@@ -1,0 +1,127 @@
+import { check, same, sleep, test } from './lib.mjs';
+
+const ready = 'ws && ws.readyState === 1 && document.getElementById("agent-select").options.length > 0';
+const idle = '!window.aiWorking';
+const ask = async (p, text, agent) =>
+{
+  await p.until(ready);
+  if (agent) await p.eval('document.getElementById("agent-select").value=' + JSON.stringify(agent) + ';onAgentChange()');
+  await p.eval('document.getElementById("chat-input").focus()');
+  await p.type(text);
+  await p.key('Enter');
+};
+const inView = (sel) => '(function(){var e=' + sel + ';if(!e)return false;var h=document.getElementById("chat-history").getBoundingClientRect(),r=e.getBoundingClientRect();return r.top>=h.top-1&&r.bottom<=h.bottom+1})()';
+const LONG = Array.from({ length: 30 }, (_, i) => 'Line ' + i + ' of the answer.').join('\n\n');
+
+for (const [device, size] of [['desktop', [1440, 900]], ['phone', [390, 780, true]]]) test('answers and questions of the AI stay in view on a ' + device, async (t) =>
+{
+  const p = await t.open('src/quick.sql', { size });
+  await p.eval('showPane("chat")');
+  t.model.reply = () => [{ wait: 300 }, ...LONG.match(/[\s\S]{1,80}/g).flatMap((x) => [x, { wait: 5 }])];
+  for (let i = 0; i < 3; i++)
+  {
+    await p.until(ready + '&&' + idle);
+    await p.eval('document.getElementById("chat-input").value="again ' + i + '";sendChatMessage()');
+    await p.until(idle + ' && document.querySelectorAll("#chat-history .msg.user").length === ' + (i + 1) + ' && document.querySelectorAll("#chat-history .msg.ai").length >= ' + (i + 1));
+    await sleep(400);
+    check(await p.eval(inView('Array.from(document.querySelectorAll("#chat-history .msg.ai")).pop().querySelector(".ai-stats-block")')), 'end of answer ' + i);
+  }
+  t.model.reply = (a, tools) => tools ? 'It is made.' : { tool: 'createFile', args: { path: 'plan.md', content: LONG, explain: 'the plan' } };
+  await p.eval('document.getElementById("agent-select").value="vibe-coders";onAgentChange();document.getElementById("chat-input").value="make it";sendChatMessage()');
+  await p.until('document.querySelector(".patch-block .review-approve")');
+  await sleep(300);
+  check(await p.eval(inView('document.querySelector(".patch-block .review-approve")')), 'the Approve button');
+  check(await p.eval('(function(){var b=document.querySelector(".patch-actions").getBoundingClientRect();return Array.from(document.querySelectorAll(".patch-actions button")).every(x=>{var r=x.getBoundingClientRect();return r.right<=b.right+1&&r.bottom<=b.bottom+1})})()'), 'the buttons fit their card');
+  // Reading further up is respected, and the way back is offered
+  await p.eval('document.getElementById("chat-history").scrollTop = 0');
+  await p.until('document.getElementById("chat-down").textContent.includes("waits")');
+  await p.click('#chat-down');
+  await p.until(inView('document.querySelector(".patch-block .review-approve")'));
+  await p.eval('document.querySelector(".patch-block .review-approve").click()');
+  await p.until(idle + ' && document.getElementById("chat-history").lastElementChild.innerText.includes("It is made.")');
+});
+
+test('messages are drawn as Markdown', async (t) =>
+{
+  const md = ['# Plan', '', '1. **Cache** the list in `app.js`', '2. Index', '   - on `minutes`', '', '| Recipe | Minutes |', '|---|---|', '| Soup | 30 |', '', '```python', 'def area(a, *args, **kwargs):', '    return a * args[0] * args[1]', '```', '', 'Use a <button> or <b>bold</b>, see [the docs](https://example.org/x), [app](src/app.js) and ![shot](https://evil.example/?q=secret).', '', '<img src=x onerror="window.__ran=1"> [bad](javascript:window.__ran=1)'].join('\n');
+  t.model.reply = () => md.match(/[\s\S]{1,7}/g);
+  const p = await t.open('README.md');
+  await ask(p, 'plan it', 'general');
+  await p.until(idle + ' && document.querySelector("#chat-history table")');
+  await sleep(300);
+  const m = 'Array.from(document.querySelectorAll("#chat-history .msg.ai")).pop().querySelector(".msg-content")';
+  same(await p.eval('[' + m + '.querySelectorAll("ol > li").length,' + m + '.querySelectorAll("ol ul li").length,' + m + '.querySelectorAll("td").length,' + m + '.querySelectorAll("h1").length].join()'), '2,1,2,1');
+  same(await p.eval(m + '.querySelector(".code-block-wrapper pre").textContent'), 'def area(a, *args, **kwargs):\n    return a * args[0] * args[1]');
+  check(await p.eval(m + '.querySelector(".cm-keyword").textContent === "def"'), 'code is coloured');
+  check(await p.eval(m + '.textContent.includes("Use a <button> or <b>bold</b>")'), 'HTML is shown, not used');
+  same(await p.eval(m + '.querySelectorAll("img,button:not(.code-copy):not(.code-insert),b").length'), 0);
+  check(!p.requests.some((u) => u.includes('evil.example')), 'no picture is fetched from elsewhere');
+  same(await p.eval('window.__ran || 0'), 0);
+  same(await p.eval('Array.from(' + m + '.querySelectorAll("a")).map(a=>a.getAttribute("href")).join("|")'), 'https://example.org/x|#|https://evil.example/?q=secret|');
+  await p.click('js:' + m + '.querySelector("[data-chat-file]")');
+  await p.until('openDoc && openDoc.url.endsWith("src/app.js")');
+  await p.eval('editor.setCursor(0,0)');
+  await p.click('js:' + m + '.querySelector(".code-insert")');
+  await p.until('editor.getValue().startsWith("def area")');
+  // The same after a reload
+  await p.goto(t.address('README.md'));
+  await sleep(500);
+  await p.until('document.querySelector("#chat-history table")');
+});
+
+test('Enter sends, Shift+Enter does not, and the box grows', async (t) =>
+{
+  const p = await t.open('README.md');
+  await p.until(ready);
+  const height = await p.eval('document.getElementById("chat-input").offsetHeight');
+  await p.eval('document.getElementById("chat-input").focus()');
+  for (let i = 0; i < 5; i++)
+  {
+    await p.type('line ' + i);
+    await p.key('Enter', { shift: true });
+  }
+  check(await p.eval('document.getElementById("chat-input").offsetHeight') > height * 2, 'it has grown');
+  same(await p.eval('document.querySelectorAll("#chat-history .msg.user").length'), 0);
+  await p.key('Enter');
+  await p.until('document.querySelectorAll("#chat-history .msg.user").length === 1');
+  await p.until(idle + ' && document.getElementById("chat-input").offsetHeight === ' + height);
+  const q = await t.open('README.md', { size: [390, 780, true] });
+  await q.until(ready);
+  await q.send('Emulation.setEmulatedMedia', { features: [{ name: 'hover', value: 'none' }, { name: 'pointer', value: 'coarse' }] });
+  await q.eval('document.getElementById("chat-input").focus()');
+  await q.type('a phone');
+  await q.key('Enter');
+  await sleep(300);
+  same(await q.eval('document.getElementById("chat-input").value'), 'a phone\n', 'a new line on a touch keyboard');
+});
+
+test('tool cards show their state, and their text is never markup', async (t) =>
+{
+  const evil = '<img src=/n.png onerror="window.__ran=1">';
+  t.model.reply = (a, tools) => tools === 0 ? [{ tool: 'readFile', args: { path: 'README.md' } }, { tool: 'readFile', args: { path: 'nothing' + evil + '.md' } }] : 'Read.';
+  const p = await t.open('README.md');
+  await ask(p, 'read', 'vibe-coders');
+  await p.until(idle + ' && document.querySelectorAll(".tool-call").length === 2');
+  same(await p.eval('Array.from(document.querySelectorAll(".tool-call")).map(c=>c.className).join("|")'), 'msg tool-call done|msg tool-call failed');
+  await p.eval('appendMessage("ai","hi",null,null,' + JSON.stringify(evil) + ')');
+  await p.click('.tool-call.failed .tool-line');
+  same(await p.eval('getComputedStyle(document.querySelector(".tool-call.failed .tool-args")).display'), 'block');
+  same(await p.eval('document.querySelectorAll("#chat-history img").length + (window.__ran||0)'), 0);
+  await p.goto(t.address('README.md'));
+  await sleep(500);
+  await p.until('document.querySelectorAll(".tool-call").length === 2');
+  same(await p.eval('Array.from(document.querySelectorAll(".tool-call")).map(c=>c.className).join("|")'), 'msg tool-call done|msg tool-call failed', 'after a reload');
+  same(await p.eval('document.querySelectorAll("#chat-history img").length + (window.__ran||0)'), 0);
+});
+
+test('a long answer does not hold the page up', async (t) =>
+{
+  t.model.reply = () => Array.from({ length: 400 }, (_, i) => ['Line ' + i + ' with **bold** words and `code`.\n', { wait: 4 }]).flat();
+  const p = await t.open('README.md');
+  await p.until(ready);
+  await p.eval('window.__busy=0;new PerformanceObserver(l=>l.getEntries().forEach(e=>window.__busy+=e.duration)).observe({type:"longtask"})');
+  await ask(p, 'long', 'general');
+  await p.until(idle + ' && document.querySelector("#chat-history").textContent.includes("Line 399")', 20000);
+  const busy = await p.eval('window.__busy');
+  check(busy < 1200, 'long tasks: ' + Math.round(busy) + ' ms');
+});
