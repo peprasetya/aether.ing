@@ -346,7 +346,7 @@ public class UserSettings
     if (settings == null || fileId == null) throw new Exception("Settings not loaded");
     Drive drive = findDrive(issSubId);
     if (drive == null) throw new Exception("Google Drive provider not available");
-    drive.upload(fileId, json.toJSON(settings).getBytes(StandardCharsets.UTF_8), "application/json");
+    if (drive.upload(fileId, json.toJSON(settings).getBytes(StandardCharsets.UTF_8), "application/json") == null) throw new Exception("The settings could not be stored" + (drive.getProblem() == null ? "" : ". " + drive.getProblem()));
   }
 
   @SuppressWarnings("unchecked")

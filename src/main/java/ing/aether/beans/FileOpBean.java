@@ -8,9 +8,11 @@ import java.util.Set;
 import ing.aether.tools.JSON;
 
 import ing.aether.CommandRegister;
+import ing.aether.data.FileNews;
 import ing.aether.data.FileProvider;
 import ing.aether.data.PathMap;
 import ing.aether.data.TreeWatcher;
+import ing.aether.tools.ai.run.RunManager;
 
 /**
  * Manual (non-AI) file operations from the explorer's kebab menu: rename, move, delete.
@@ -35,6 +37,7 @@ public class FileOpBean extends BeanObject
   private List<String> paths;
   // Folders whose content changed, for the explorer (see getFoldersJson)
   private final Set<String> folders = new LinkedHashSet<>();
+  private final List<Object> news = new ArrayList<>();
 
   public void setNewname(String newname)
   {
@@ -90,8 +93,12 @@ public class FileOpBean extends BeanObject
       if (CMDRename.equals(cmd))
       {
         if (newname == null || newname.trim().isEmpty() || newname.contains("/") || newname.contains("\\") || newname.contains("..")) throw new Exception("Invalid new name");
+        String renamed = siblingOf(path.getSuffix(), newname.trim());
+        refuseWhileWorking(itemPath);
+        refuseOverwrite(provider, path.getSuffix(), renamed);
         provider.rename(path.getSuffix(), newname.trim());
         folders.add(TreeWatcher.parentOf(itemPath));
+        moved(itemPath, path.getLibrary() + "/" + renamed);
         success = true;
         message = "Renamed to " + newname.trim();
       }
@@ -104,7 +111,10 @@ public class FileOpBean extends BeanObject
         PathMap destPath = new PathMap("x/" + destination, session);
         FileProvider destProvider = destPath.getProvider();
         if (destProvider == null || destProvider != provider) throw new Exception("Invalid destination");
+        refuseWhileWorking(itemPath);
+        refuseOverwrite(provider, path.getSuffix(), destPath.getSuffix());
         provider.move(path.getSuffix(), destPath.getSuffix());
+        moved(itemPath, destination);
         folders.add(TreeWatcher.parentOf(itemPath));
         folders.add(TreeWatcher.parentOf(destination));
         success = true;
@@ -112,7 +122,9 @@ public class FileOpBean extends BeanObject
       }
       else if (CMDDelete.equals(cmd))
       {
+        refuseWhileWorking(itemPath);
         provider.delete(path.getSuffix(), true);
+        deleted(itemPath);
         folders.add(TreeWatcher.parentOf(itemPath));
         success = true;
         message = "Deleted";
@@ -128,6 +140,44 @@ public class FileOpBean extends BeanObject
     {
       if (!folders.isEmpty()) TreeWatcher.refresh(session, folders);
     }
+  }
+
+  private void moved(String from, String to)
+  {
+    FileNews.moved(session, from, to);
+    news.add(java.util.Map.of("type", "file_moved", "from", from, "to", to));
+  }
+
+  private void deleted(String item)
+  {
+    FileNews.deleted(session, item);
+    news.add(java.util.Map.of("type", "file_deleted", "path", item));
+  }
+
+  // The same news as over the WebSocket, for the page that asked: its socket may be down
+  public List<Object> getNews()
+  {
+    return news;
+  }
+
+  private static String siblingOf(String itemPath, String name)
+  {
+    int slash = itemPath.lastIndexOf('/');
+    return slash < 0 ? name : itemPath.substring(0, slash + 1) + name;
+  }
+
+  // Most storages replace whatever has the new name without a word, and Drive would hold two files of one name.
+  // Only a change of capitals may meet the item itself
+  public static void refuseOverwrite(FileProvider provider, String from, String to) throws Exception
+  {
+    if (from.equalsIgnoreCase(to)) return;
+    if (provider.exists(to)) throw new Exception("there is already a \"" + to.substring(to.lastIndexOf('/') + 1) + "\" in that folder");
+  }
+
+  // The folder an AI run is working in must not go away from under it
+  private void refuseWhileWorking(String itemPath) throws Exception
+  {
+    if (RunManager.worksIn((String) session.getAttribute(ing.aether.Aether.SessionAccountID), itemPath)) throw new Exception("the AI is working in this folder. Stop the run first");
   }
 
   // Several items: each is tried on its own, so one failure does not stop the rest. Succeeds when any item did;
@@ -155,14 +205,21 @@ public class FileOpBean extends BeanObject
         PathMap src = new PathMap("x/" + item, session);
         FileProvider provider = src.getProvider();
         if (provider == null) throw new Exception("not found");
-        if (CMDDelete.equals(cmd)) provider.delete(src.getSuffix(), true);
+        refuseWhileWorking(item);
+        if (CMDDelete.equals(cmd))
+        {
+          provider.delete(src.getSuffix(), true);
+          deleted(item);
+        }
         else
         {
           if (TreeWatcher.parentOf(item).equals(target)) continue;
           if (target.equals(item) || target.startsWith(item + "/")) throw new Exception("cannot move a folder into itself");
           PathMap dest = new PathMap("x/" + target + "/" + name, session);
           if (dest.getProvider() == null || dest.getProvider() != provider) throw new Exception("the destination is on another storage");
+          refuseOverwrite(provider, src.getSuffix(), dest.getSuffix());
           provider.move(src.getSuffix(), dest.getSuffix());
+          moved(item, target + "/" + name);
           folders.add(target);
         }
         folders.add(TreeWatcher.parentOf(item));

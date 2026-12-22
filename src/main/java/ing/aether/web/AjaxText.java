@@ -122,6 +122,22 @@ public class AjaxText
     return String.valueOf(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;");
   }
 
+  // A value (text, map, list) as a JavaScript literal inside a page's <script>: nothing in it can end the script,
+  // and characters XML cannot carry, or would change on the way (a carriage return), arrive as they are
+  public static String script(Object value)
+  {
+    String json = new ing.aether.tools.JSON().toJSON(value);
+    StringBuilder out = new StringBuilder(json.length() + 64);
+    for (int i = 0; i < json.length(); i++)
+    {
+      char c = json.charAt(i);
+      boolean paired = Character.isHighSurrogate(c) ? i + 1 < json.length() && Character.isLowSurrogate(json.charAt(i + 1)) : Character.isLowSurrogate(c) && i > 0 && Character.isHighSurrogate(json.charAt(i - 1));
+      if (c == '<' || c == '\u2028' || c == '\u2029' || c >= '\ufffe' || (Character.isSurrogate(c) && !paired)) out.append(String.format("\\u%04x", (int) c));
+      else out.append(c);
+    }
+    return out.toString();
+  }
+
   // The bean's message as the first element of <ajax>
   public static String withMessage(String data, String text)
   {

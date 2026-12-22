@@ -71,6 +71,22 @@ public interface FileProvider
   OutputStream getOutputStream(String path) throws Exception;
 
   /**
+   * A token that is another one whenever the content of the file is (its checksum, or its time and size), so a save
+   * can tell that somebody else changed the file meanwhile. Null when there is no file at the path.
+   */
+  default String getVersion(String path) throws Exception
+  {
+    FileItem item = getFileItem(path);
+    if (item == null || item.getType() == FileItem.TYPEDIRECTORY) return null;
+    return item.getAttributes().get("lastModified") + "-" + item.getSize();
+  }
+
+  /**
+   * The version of a file that was just written with this content.
+   */
+  default String versionAfterWrite(String path, byte[] content) throws Exception {return getVersion(path);}
+
+  /**
    * Deletes a file or directory.
    */
   void delete(String path, boolean recursive) throws Exception;

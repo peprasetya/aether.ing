@@ -108,7 +108,7 @@
         <% } %>
         <% } %>
         <div class="dropdown-item" onclick="enablePushNotifications()">Enable Notifications</div>
-        <div class="dropdown-item logout" onclick="if(typeof clearSessionState==='function')clearSessionState();else clearPanel(true);makeRequest('logout','',false)">Logout</div>
+        <div class="dropdown-item logout" onclick="logout()">Logout</div>
       </div>
 </replacehtml>
 <% if (!"1".equals(request.getParameter("noTree"))) { %>
@@ -197,6 +197,8 @@ document.body.classList.remove('show-footer');
   String lfJson = new JSON().toJSON(lf != null ? lf : "").replace("</", "<\\/");
 %>
 (function() {
+  window.aetherUser = "<%=bean.getUserKey()%>";
+  window.storageNames = <%=AjaxText.script(bean.getStorageNames())%>;
   if (<%=wdJson%>) window.workingDir = <%=wdJson%>;
   if (<%=lfJson%>) window.openedFile = <%=lfJson%>;
   window.expandParents = <%=epJson%>;

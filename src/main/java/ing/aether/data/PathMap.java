@@ -51,11 +51,12 @@ public class PathMap
     {
       this.prePath=paths[libIdx];
       
-      // Handle combined URLs: truncate path if a nested command is found
+      // The page's address can name the working directory and the open file: tree/<directory>/read/<file>. The path
+      // ends at that "read", which is one only when a storage's name follows: folders may be called "read" or "files"
       List<String> subPathList = new ArrayList<>();
       for (int i = libIdx + 1; i < paths.length; i++)
       {
-        if (("tree".equals(this.command) || "files".equals(this.command)) && ("read".equals(paths[i]) || "files".equals(paths[i]))) break;
+        if ("tree".equals(this.command) && "read".equals(paths[i]) && i + 1 < paths.length && FileProviderRegistry.getProvider(this.session, paths[i + 1]) != null) break;
         subPathList.add(paths[i]);
       }
       

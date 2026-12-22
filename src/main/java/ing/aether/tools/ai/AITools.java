@@ -9,9 +9,11 @@ import java.util.stream.Collectors;
 import ing.aether.Aether;
 import ing.aether.data.FileItem;
 import ing.aether.data.FileProvider;
+import ing.aether.data.FileNews;
 import ing.aether.data.FileProviderRegistry;
 import ing.aether.data.GoogleDriveProvider;
 import ing.aether.data.PathMap;
+import ing.aether.data.TextFile;
 import ing.aether.web.WebSession;
 
 public class AITools
@@ -111,10 +113,9 @@ public class AITools
 
     String subPath = path.getSuffix();
     if (!provider.exists(subPath)) throw new Exception(notFoundMessage(provider, subPath));
-    try (InputStream is = provider.getInputStream(subPath))
-    {
-      return new String(is.readAllBytes(), StandardCharsets.UTF_8);
-    }
+    TextFile file = TextFile.read(provider, subPath);
+    if (file == null) throw new Exception("Not a text file: " + pathStr);
+    return file.text;
   }
 
   // Clean "file not found" with the containing directory's actual files, so the model can self-correct on a near-miss name
@@ -135,15 +136,21 @@ public class AITools
 
   public static void writeFile(WebSession session, String pathStr, String content) throws Exception
   {
+    writeFile(session, pathStr, content, TextFile.UTF8);
+  }
+
+  private static void writeFile(WebSession session, String pathStr, String content, String charset) throws Exception
+  {
     String fullPath = ensureFullPath(session, pathStr);
     PathMap path = new PathMap("/save/" + fullPath, session);
     FileProvider provider = path.getProvider();
     if (provider == null) throw new Exception("Provider not found for path: " + pathStr + " (Resolved to: " + fullPath + ")");
 
     String subPath = path.getSuffix();
-    try (OutputStream os = provider.getOutputStream(subPath))
+    String version;
+    synchronized (TextFile.lock(provider, subPath))
     {
-      os.write(content.getBytes(StandardCharsets.UTF_8));
+      version = provider.versionAfterWrite(subPath, TextFile.write(provider, subPath, content, charset));
     }
     // Only mirror the session buffer when the AI writes the file the user currently has OPEN in the
     // editor. That buffer is the delta-save baseline SaveBean uses for the open file; if a write to any
@@ -156,6 +163,7 @@ public class AITools
       session.setAttribute("bufferedContent", content);
       session.setAttribute("bufferedPath", writtenPath);
     }
+    FileNews.changed(session, writtenPath, version, null);
   }
 
   public static String patchFile(WebSession session, String pathStr, String oldText, String newText) throws Exception
@@ -169,7 +177,13 @@ public class AITools
   public static String patchFile(WebSession session, String pathStr, List<Map<String, Object>> edits) throws Exception
   {
     if (edits == null || edits.isEmpty()) throw new Exception("No edits provided.");
-    String currentContent = readFile(session, pathStr);
+    PathMap target = new PathMap("/read/" + ensureFullPath(session, pathStr), session);
+    if (target.getProvider() == null || !target.getProvider().exists(target.getSuffix())) readFile(session, pathStr); // says what is wrong
+    TextFile file = TextFile.read(target.getProvider(), target.getSuffix());
+    if (file == null) throw new Exception("Not a text file: " + pathStr);
+    String currentContent = file.text;
+    // A model writes \n; in a file with Windows line ends its text is matched and stored with those
+    boolean crlf = currentContent.contains("\r\n");
 
     int applied = 0;
     for (Map<String, Object> edit : edits)
@@ -177,6 +191,11 @@ public class AITools
       String oldText = edit.get("old_text") instanceof String ? (String) edit.get("old_text") : null;
       String newText = edit.get("new_text") instanceof String ? (String) edit.get("new_text") : "";
       if (oldText == null || oldText.isEmpty()) throw new Exception("Edit " + (applied + 1) + ": old_text is empty.");
+      if (crlf)
+      {
+        oldText = oldText.replaceAll("\\r?\\n", "\r\n");
+        newText = newText.replaceAll("\\r?\\n", "\r\n");
+      }
 
       int count = 0;
       int index = currentContent.indexOf(oldText);
@@ -193,7 +212,7 @@ public class AITools
       applied++;
     }
 
-    writeFile(session, pathStr, currentContent);
+    writeFile(session, pathStr, currentContent, file.charset);
     return "Successfully applied " + applied + " edit(s) to " + pathStr;
   }
 
@@ -215,6 +234,7 @@ public class AITools
     FileProvider provider = path.getProvider();
     if (provider == null) throw new Exception("Provider not found for path: " + pathStr + " (Resolved to: " + fullPath + ")");
     provider.delete(path.getSuffix(), false);
+    FileNews.deleted(session, path.getLibrary() + "/" + path.getSuffix());
   }
 
   public static void mkdir(WebSession session, String pathStr) throws Exception
@@ -234,7 +254,11 @@ public class AITools
     PathMap path = new PathMap("/files/" + fullPath, session);
     FileProvider provider = path.getProvider();
     if (provider == null) throw new Exception("Provider not found for path: " + pathStr + " (Resolved to: " + fullPath + ")");
-    provider.rename(path.getSuffix(), newName.trim());
+    String from = path.getSuffix();
+    String to = from.lastIndexOf('/') < 0 ? newName.trim() : from.substring(0, from.lastIndexOf('/') + 1) + newName.trim();
+    ing.aether.beans.FileOpBean.refuseOverwrite(provider, from, to);
+    provider.rename(from, newName.trim());
+    FileNews.moved(session, path.getLibrary() + "/" + from, path.getLibrary() + "/" + to);
   }
 
   public static void moveFile(WebSession session, String pathStr, String destStr) throws Exception
@@ -252,7 +276,9 @@ public class AITools
     if (destProvider == null) throw new Exception("Provider not found for destination: " + destStr + " (Resolved to: " + fullDest + ")");
     if (destProvider != provider) throw new Exception("Cannot move across different storage providers.");
 
+    ing.aether.beans.FileOpBean.refuseOverwrite(provider, path.getSuffix(), destPath.getSuffix());
     provider.move(path.getSuffix(), destPath.getSuffix());
+    FileNews.moved(session, path.getLibrary() + "/" + path.getSuffix(), destPath.getLibrary() + "/" + destPath.getSuffix());
   }
 
   public static void copyFile(WebSession session, String pathStr, String destStr) throws Exception
@@ -268,6 +294,7 @@ public class AITools
     if (destProvider == null) throw new Exception("Provider not found for destination: " + destStr + " (Resolved to: " + fullDest + ")");
     if (destProvider != provider) throw new Exception("Cannot copy across different storage providers.");
 
+    ing.aether.beans.FileOpBean.refuseOverwrite(provider, path.getSuffix(), destPath.getSuffix());
     provider.copy(path.getSuffix(), destPath.getSuffix());
   }
 

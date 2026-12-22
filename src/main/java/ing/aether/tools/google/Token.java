@@ -113,6 +113,35 @@ System.out.println(result);
   }
   
   
+  // Why the last request of this thread got no answer (these methods return null then), for the user to read
+  private final ThreadLocal<String> problem = new ThreadLocal<>();
+
+  public String getProblem()
+  {
+    return problem.get();
+  }
+
+  @SuppressWarnings("unchecked")
+  private void setProblem(HttpURLConnection conn, Exception e)
+  {
+    String text = e instanceof IOException && !(e instanceof FileNotFoundException) ? "Google Drive did not answer" : "Google Drive refused";
+    try
+    {
+      int status = conn == null ? -1 : conn.getResponseCode();
+      if (status > 0) text = "Google Drive answered " + status;
+      InputStream es = status > 0 ? conn.getErrorStream() : null;
+      if (es != null)
+      {
+        String body = new String(es.readAllBytes(), StandardCharsets.UTF_8);
+        System.err.println("ERROR_STREAM: " + body);
+        Object error = ((Map<String, Object>) json.parse(new JSON.ReaderSource(new StringReader(body)))).get("error");
+        if (error instanceof Map && ((Map<String, Object>) error).get("message") != null) text += " (" + ((Map<String, Object>) error).get("message") + ")";
+      }
+    }
+    catch (Exception ignored) {}
+    problem.set(text);
+  }
+
   public String httpGet(String url)
   {
     return httpGet(url, true);
@@ -149,14 +178,7 @@ System.out.println(result);
       return resp.toString();
     }catch(Exception e)
     {
-      if (urlConn != null) try {
-        InputStream es = urlConn.getErrorStream();
-        if (es != null) {
-          BufferedReader br = new BufferedReader(new InputStreamReader(es));
-          String line;
-          while ((line = br.readLine()) != null) System.err.println("ERROR_STREAM: " + line);
-        }
-      } catch (Exception e2) {}
+      setProblem(urlConn, e);
       e.printStackTrace(System.out);
     } finally {
       if (urlConn != null) urlConn.disconnect();
@@ -183,7 +205,11 @@ System.out.println(result);
         resp.append(inputLine+"\r\n");
       }
       return resp.toString();
-    }catch(Exception e){e.printStackTrace(System.out);}
+    }catch(Exception e)
+    {
+      setProblem(urlConn, e);
+      e.printStackTrace(System.out);
+    }
     finally { if (urlConn != null) urlConn.disconnect(); }
     return null;
   }
@@ -237,7 +263,11 @@ System.out.println(result);
         resp.append(inputLine+"\r\n");
       }
       return resp.toString();
-    }catch(Exception e){e.printStackTrace(System.out);}
+    }catch(Exception e)
+    {
+      setProblem(urlConn, e);
+      e.printStackTrace(System.out);
+    }
     finally { if (urlConn != null) urlConn.disconnect(); }
     return null;
   }
@@ -291,14 +321,7 @@ System.out.println(result);
       return resp.toString();
     }catch(Exception e)
     {
-      if (urlConn != null) try {
-        InputStream es = urlConn.getErrorStream();
-        if (es != null) {
-          BufferedReader br = new BufferedReader(new InputStreamReader(es));
-          String line;
-          while ((line = br.readLine()) != null) System.err.println("ERROR_STREAM: " + line);
-        }
-      } catch (Exception e2) {}
+      setProblem(urlConn, e);
       e.printStackTrace(System.out);
     } finally {
       if (urlConn != null) urlConn.disconnect();

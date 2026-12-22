@@ -1,0 +1,261 @@
+import { appendFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { check, same, sleep, test } from './lib.mjs';
+
+const text = 'editor.getValue()';
+const status = 'document.getElementById("save-status").textContent';
+const saved = status + ' === "(saved)"';
+const atEnd = async (p, what) => { await p.eval('showView("editor");editor.focus();editor.setCursor(editor.lineCount(),0)'); await p.type(what); };
+const bar = 'document.getElementById("doc-bar").classList.contains("hidden") ? "" : document.getElementById("doc-bar").innerText';
+const pressBar = (p, label) => p.click('js:Array.from(document.querySelectorAll("#doc-bar button")).find(b=>b.textContent===' + JSON.stringify(label) + ')');
+
+test('a save changes only what was typed', async (t) =>
+{
+  t.write('latin.txt', '');
+  writeFileSync(t.path('latin.txt'), Buffer.from('caf\xe9 au lait\nna\xefve\n', 'latin1'));
+  t.write('mixed.txt', 'one\r\ntwo\nthree\r\nfour\x0cfive\n');
+  for (const f of ['index.html', 'config.json', 'menu.xml', 'src/server.py', 'windows.txt', 'latin.txt', 'mixed.txt'])
+  {
+    const before = readFileSync(t.path(f));
+    const p = await t.open(f);
+    await p.eval('editor.focus();editor.setCursor(0,0)');
+    await p.type('Z');
+    await p.until(saved);
+    same(readFileSync(t.path(f)).toString('latin1'), 'Z' + before.toString('latin1'), f);
+    await p.close();
+  }
+  const p = await t.open('windows.txt');
+  await p.eval('editor.focus();editor.setCursor(1,0)');
+  await p.eval('editor.replaceSelection("a\\nb\\n")');
+  await p.until(saved);
+  same(t.disk('windows.txt'), 'Zline one\r\na\r\nb\r\nline two\r\nline three\r\n', 'new lines end like the others');
+});
+
+test('a character the file cannot hold is refused, not replaced', async (t) =>
+{
+  writeFileSync(t.path('latin.txt'), Buffer.from('caf\xe9\n', 'latin1'));
+  const p = await t.open('latin.txt');
+  await atEnd(p, '日本');
+  await p.until(bar.replace(/^/, '(') + ').includes("windows-1252")');
+  same(readFileSync(t.path('latin.txt')).toString('latin1'), 'caf\xe9\n');
+  await pressBar(p, 'Store as UTF-8');
+  await p.until(saved);
+  same(t.disk('latin.txt'), 'café\n日本');
+});
+
+test('emoji of one family replace each other', async (t) =>
+{
+  t.write('mood.txt', 'I am 😀 today');
+  const p = await t.open('mood.txt');
+  await p.eval('editor.replaceRange("😁", {line:0,ch:5}, {line:0,ch:7})');
+  await p.until(saved);
+  same(t.disk('mood.txt'), 'I am 😁 today');
+});
+
+test('undo stays inside the open file', async (t) =>
+{
+  const p = await t.open('docs/ideas.md');
+  const before = t.disk('src/quick.sql');
+  await p.eval('openFile("Projects/box/src/quick.sql")');
+  await p.until('openDoc && openDoc.url.endsWith("quick.sql")');
+  await p.eval('editor.focus()');
+  for (let i = 0; i < 3; i++) await p.key('z', { ctrl: true });
+  await sleep(2600);
+  same(await p.eval(text), before);
+  same(t.disk('src/quick.sql'), before);
+});
+
+test('nothing is saved before the file has arrived, or when it could not be read', async (t) =>
+{
+  const before = t.disk('README.md');
+  const p = await t.open('docs/ideas.md');
+  await p.offline(true);
+  await p.eval('openFile("Projects/box/README.md")');
+  await p.until('(' + bar + ').includes("could not be opened")');
+  await p.eval('showView("editor");editor.focus()');
+  await p.type('lost?');
+  await p.offline(false);
+  await sleep(2600);
+  same(t.disk('README.md'), before);
+  await pressBar(p, 'Try again');
+  await p.until('openDoc && openDoc.url.endsWith("README.md")');
+  same(await p.eval(text), before);
+});
+
+test('text typed just before a reload is there afterwards', async (t) =>
+{
+  const p = await t.open('src/quick.sql');
+  await atEnd(p, '-- typed just before the reload');
+  await p.goto(t.address('src/quick.sql'));
+  await sleep(500);
+  await p.until('typeof openDoc !== "undefined" && openDoc && editor.getValue().includes("just before the reload")');
+  await sleep(1500);
+  check(t.disk('src/quick.sql').endsWith('-- typed just before the reload'), 'on disk');
+});
+
+test('text typed offline is saved when the connection is back', async (t) =>
+{
+  const p = await t.open('src/server.py');
+  await p.offline(true);
+  await atEnd(p, '# typed offline');
+  await p.until(status + ' === "(not saved yet)"');
+  await p.offline(false);
+  await p.eval('window.dispatchEvent(new Event("online"))');
+  await p.until(saved);
+  check(t.disk('src/server.py').endsWith('# typed offline'));
+});
+
+test('text survives closing the tab while offline', async (t) =>
+{
+  const p = await t.open('src/server.py');
+  await p.offline(true);
+  await atEnd(p, '# written on the train');
+  await p.until(status + ' === "(not saved yet)"');
+  await p.eval('XMLHttpRequest.prototype.send=function(){};window.fetch=function(){return Promise.reject()}');
+  await p.goto('about:blank');
+  await p.until('location.href === "about:blank"');
+  same(p.dialogs.join(), 'beforeunload', 'the browser asked first');
+  await p.offline(false);
+  const q = await t.open('src/server.py');
+  await q.until(text + '.includes("on the train")');
+  await q.until(saved);
+  check(t.disk('src/server.py').endsWith('# written on the train'));
+});
+
+test('text survives the end of the login', async (t) =>
+{
+  const p = await t.open('docs/ideas.md');
+  await atEnd(p, 'a paragraph I would hate to lose');
+  await t.aether.end(t.session);
+  await p.until('document.getElementById("logbuttons")', 9000);
+  same(await p.eval(text), '', 'the signed-out page shows no text');
+  check(!t.disk('docs/ideas.md').includes('hate to lose'));
+  await sleep(500); // answers of the old login still under way
+  const again = await t.aether.login(t.user, t.files);
+  await p.cookie(again, t.aether.base);
+  await p.eval('signalLoginCheck()');
+  await p.until('openDoc && editor.getValue().includes("hate to lose")');
+  await p.until(saved);
+  check(t.disk('docs/ideas.md').includes('hate to lose'));
+});
+
+test('a change made elsewhere shows up', async (t) =>
+{
+  const p = await t.open('src/quick.sql');
+  appendFileSync(t.path('src/quick.sql'), '-- added elsewhere\n');
+  await p.eval('window.dispatchEvent(new Event("focus"))');
+  await p.until(text + '.includes("added elsewhere")');
+  await atEnd(p, 'mine');
+  await p.until(saved);
+  check(t.disk('src/quick.sql').endsWith('-- added elsewhere\nmine'));
+});
+
+test('two devices see each other type, and changes on different lines both stay', async (t) =>
+{
+  const a = await t.open('README.md');
+  const b = await t.open('README.md', { session: await t.aether.login(t.user, t.files), size: [390, 780, true] });
+  await atEnd(a, 'from the desktop');
+  await a.until(saved);
+  await b.until(text + '.includes("from the desktop")');
+  await a.eval('editor.replaceRange("TOP ", {line:0,ch:2})');
+  await b.eval('editor.replaceRange(" BOTTOM", {line:editor.lineCount()-1})');
+  await sleep(5000);
+  await a.until(text + '.includes("BOTTOM")');
+  const disk = t.disk('README.md');
+  check(disk.startsWith('# TOP Recipe') && disk.endsWith('from the desktop BOTTOM'), disk.slice(-60));
+  same(await a.eval(text), disk);
+  same(await b.eval(text), disk);
+});
+
+test('changes in the same place are the user\'s to decide', async (t) =>
+{
+  const p = await t.open('src/quick.sql');
+  await atEnd(p, 'mine');
+  appendFileSync(t.path('src/quick.sql'), 'theirs');
+  await p.until('(' + bar + ').includes("Which one counts")');
+  check(t.disk('src/quick.sql').endsWith('theirs'), 'nothing overwritten');
+  await pressBar(p, 'Use the other one');
+  await p.until(text + '.endsWith("theirs")');
+  await p.eval('editor.undo()');
+  await p.until(saved);
+  check(t.disk('src/quick.sql').endsWith('mine'), 'undo brings mine back');
+});
+
+test('the open file follows a new name, on every device', async (t) =>
+{
+  const p = await t.open('src/quick.sql');
+  const q = await t.open('src/quick.sql', { session: await t.aether.login(t.user, t.files) });
+  await p.eval('treeOperation("rename/Projects/box/src/quick.sql","newname=slow.sql","Renaming",[])');
+  for (const one of [p, q]) await one.until('currentFileUrl === "Projects/box/src/slow.sql" && document.getElementById("current-filename").textContent === "slow.sql"');
+  await atEnd(q, '-- after');
+  await q.until(saved);
+  check(!existsSync(t.path('src/quick.sql')), 'the old name stays gone');
+  check(t.disk('src/slow.sql').endsWith('-- after'));
+  await p.eval('treeOperation("rename/Projects/box/src","newname=source","Renaming",[])');
+  await p.until('currentFileUrl === "Projects/box/source/slow.sql"');
+  await p.eval('treeOperation("rename/Projects/box/README.md","newname=config.json","Renaming",[])');
+  await sleep(700);
+  check(existsSync(t.path('README.md')) && t.disk('config.json').startsWith('{'), 'a rename never replaces another file');
+});
+
+test('a deleted file does not come back by itself', async (t) =>
+{
+  const p = await t.open('windows.txt');
+  rmSync(t.path('windows.txt'));
+  await atEnd(p, 'x');
+  await p.until('(' + bar + ').includes("was deleted")');
+  check(!existsSync(t.path('windows.txt')));
+  await pressBar(p, 'Save it again');
+  await p.until(saved);
+  same(t.disk('windows.txt'), 'line one\r\nline two\r\nline three\r\nx');
+  await p.eval('deletedHere.push(currentFileUrl);treeOperation("deleteitem/Projects/box/windows.txt","","Deleting",[])');
+  await p.until('currentFileUrl === null');
+  await sleep(2500);
+  check(!existsSync(t.path('windows.txt')));
+});
+
+test('an approved AI edit is one undo step', async (t) =>
+{
+  t.model.reply = (ask, tools) => tools ? 'Done.' : { tool: 'patchFile', args: { path: 'src/quick.sql', edits: [{ old_text: 'minutes < 60', new_text: 'minutes < 45 ORDER BY minutes' }], explain: 'faster' } };
+  const before = t.disk('src/quick.sql');
+  const p = await t.open('src/quick.sql');
+  await p.until('ws && ws.readyState === 1 && document.getElementById("agent-select").options.length > 0');
+  await p.eval('document.getElementById("agent-select").value="vibe-coders";onAgentChange();document.getElementById("chat-input").value="faster";sendChatMessage()');
+  await p.until('document.querySelector("#edit-review-bar .review-approve")');
+  await p.click('#edit-review-bar .review-approve');
+  const after = before.replace('minutes < 60', 'minutes < 45 ORDER BY minutes');
+  await p.until('!window.aiWorking');
+  same(t.disk('src/quick.sql'), after);
+  same(await p.eval(text), after);
+  await p.eval('editor.focus()');
+  await p.key('z', { ctrl: true });
+  await p.until(saved);
+  await sleep(2500);
+  same(t.disk('src/quick.sql'), before);
+});
+
+test('names with # and + and % open their own file', async (t) =>
+{
+  t.write('a#b+c 100%.txt', 'odd name\n');
+  const p = await t.page();
+  await p.goto(t.address());
+  await p.until('document.querySelectorAll("#menu li").length > 0');
+  await p.eval('openFile("Projects/box/a#b+c 100%.txt")');
+  await p.until('openDoc');
+  await atEnd(p, 'x');
+  await p.until(saved);
+  same(t.disk('a#b+c 100%.txt'), 'odd name\nx');
+  await p.goto(await p.eval('location.href'));
+  await sleep(400);
+  await p.until('typeof openDoc !== "undefined" && openDoc && editor.getValue() === "odd name\\nx"');
+});
+
+test('folders may be called read or files', async (t) =>
+{
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(t.path('files/read'), { recursive: true });
+  t.write('files/read/deep.txt', 'deep\n');
+  const p = await t.page();
+  await p.goto(t.aether.base + '/tree/Projects/box/files/read/read/Projects/box/files/read/deep.txt');
+  await p.until('typeof openDoc !== "undefined" && openDoc && editor.getValue() === "deep\\n"');
+  same(await p.eval('window.workingDir'), 'Projects/box/files/read');
+});

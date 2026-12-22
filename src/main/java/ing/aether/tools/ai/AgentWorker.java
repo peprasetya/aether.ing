@@ -1343,8 +1343,9 @@ public class AgentWorker
   // One non-streaming query on the admin-selected Internal Model, shared by the background
   // features (chat titles, personality analysis). Any failure is logged AND toasted to the
   // requesting user, because only an admin can fix a broken Internal Model selection.
-  // Diagnostic switch: dumps the exact payload sent to the LLM. Set to false to silence.
-  private static final boolean LOG_PROMPT = true;
+  // Diagnostic switch: dumps the exact payload sent to the LLM (the open file and the chat included) into the server's
+  // log. Off unless the server is started with AETHER_LOG_PROMPTS=1 in its environment
+  private static final boolean LOG_PROMPT = "1".equals(System.getenv("AETHER_LOG_PROMPTS"));
 
   // The Jetty JSON writer emits one dense line; this reflows it for reading. Whitespace is only
   // touched outside string literals, so the output stays valid JSON (escapes are left intact).

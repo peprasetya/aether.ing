@@ -1,7 +1,9 @@
 <%@page import="ing.aether.beans.*,ing.aether.web.AjaxText" pageEncoding="UTF-8" %><jsp:useBean id="bean" scope="request" class="ing.aether.beans.DocumentBean" /><?xml version="1.0" encoding="UTF-8" ?>
 <ajax>
+<% if (bean.isImage() || bean.getMedia() != null) { %>
   <replacehtml id="current-filename"><%=AjaxText.html(bean.getFileName())%></replacehtml>
   <replacehtml id="file-content-buffer"><%=AjaxText.text(bean.getFileContent())%></replacehtml>
+<% } %>
 <% if (bean.isImage()) { %>
   <script id="loadScript">
     openImageViewer();
@@ -19,8 +21,9 @@
     openModelViewer();
   </script>
 <% } else { %>
+<%-- The text as a script's string: XML would turn every CRLF into LF --%>
   <script id="loadScript">
-    updateEditorFromBuffer();
+    documentArrived(<%=AjaxText.script(bean.getDocument())%>);
   </script>
 <% } %>
 </ajax>

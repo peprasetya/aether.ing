@@ -15,7 +15,7 @@ public class Drive
   private final JSON json = new JSON();
 
   private int pageSize=1000;
-  private String fileMeta="iconLink,thumbnailLink,id,description,fileExtension,mimeType,name,webContentLink,size,modifiedTime,capabilities,parents";
+  private String fileMeta="iconLink,thumbnailLink,id,description,fileExtension,mimeType,name,webContentLink,size,modifiedTime,md5Checksum,headRevisionId,trashed,capabilities,parents";
   
   public Drive(Token token)
   {
@@ -63,9 +63,25 @@ public class Drive
     return token.httpGet(APIDrive+"files/"+fileId+"?fields="+fileMeta+"&supportsAllDrives=true&includeItemsFromAllDrives=true");
   }
 
+  // Why the last call of this thread returned null
+  public String getProblem()
+  {
+    return token == null ? null : token.getProblem();
+  }
+
+  // A file's name and folder as Drive takes them; the name can hold anything, a quote too
+  private String meta(String name, String mimeType, String parentId)
+  {
+    Map<String, Object> meta = new java.util.HashMap<>();
+    meta.put("name", name);
+    if (mimeType != null) meta.put("mimeType", mimeType);
+    if (parentId != null) meta.put("parents", new Object[] { parentId });
+    return json.toJSON(meta);
+  }
+
   public String createFile(String name, String mimeType, String parentId)
   {
-    String meta = "{\"name\":\"" + name + "\",\"mimeType\":\"" + mimeType + "\"" + (parentId != null ? ",\"parents\":[\"" + parentId + "\"]" : "") + "}";
+    String meta = meta(name, mimeType, parentId);
     return token.httpPost(APIDrive + "files?supportsAllDrives=true", meta, Token.ContentTypeJSON);
   }
 
@@ -76,10 +92,8 @@ public class Drive
     try {
         Map<String, Object> map = (Map<String, Object>) json.parse(new ing.aether.tools.JSON.ReaderSource(new java.io.StringReader(res)));
         String id = (String) map.get("id");
-        if (id != null && content != null) {
-            upload(id, content, mimeType);
-        }
-    } catch (Exception e) { e.printStackTrace(); }
+        if (id != null && content != null && upload(id, content, mimeType) == null) return null;
+    } catch (Exception e) { e.printStackTrace(); return null; }
     return res;
   }
 
@@ -88,16 +102,15 @@ public class Drive
     return createFile(name, "application/vnd.google-apps.folder", parentId);
   }
 
-  public String delete(String fileId)
+  // Into Drive's trash, where the file can be taken back for 30 days. Drive's own delete call skips the trash
+  public String trash(String fileId)
   {
-    // Need a specialized delete in Token or use httpPost with method override if supported, 
-    // but Token.httpGet/Post are limited. I'll add httpDelete to Token.
-    return token.httpDelete(APIDrive + "files/" + fileId + "?supportsAllDrives=true");
+    return token.httpPatch(APIDrive + "files/" + fileId + "?supportsAllDrives=true", "{\"trashed\":true}", Token.ContentTypeJSON);
   }
 
   public String rename(String fileId, String newName)
   {
-    String meta = "{\"name\":\"" + newName + "\"}";
+    String meta = meta(newName, null, null);
     return token.httpPatch(APIDrive + "files/" + fileId + "?supportsAllDrives=true", meta, Token.ContentTypeJSON);
   }
 
@@ -108,7 +121,7 @@ public class Drive
 
   public String copy(String fileId, String newName, String parentId)
   {
-    String meta = "{\"name\":\"" + newName + "\"" + (parentId != null ? ",\"parents\":[\"" + parentId + "\"]" : "") + "}";
+    String meta = meta(newName, null, parentId);
     return token.httpPost(APIDrive + "files/" + fileId + "/copy?supportsAllDrives=true", meta, Token.ContentTypeJSON);
   }
 

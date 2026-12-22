@@ -78,7 +78,7 @@
         <% } %>
         <% } %>
         <div class="dropdown-item" onclick="enablePushNotifications()">Enable Notifications</div>
-        <div class="dropdown-item logout" onclick="if(typeof clearSessionState==='function')clearSessionState();else clearPanel(true);makeRequest('logout','',false)">Logout</div>
+        <div class="dropdown-item logout" onclick="logout()">Logout</div>
       </div>
       </div>
     </div>
@@ -147,6 +147,7 @@
       <button class="p-btn md-tool-btn hidden" id="md-toggle-btn" onclick="toggleMarkdownView()" title="Switch between the text and how it reads">View</button>
       <div class="edit-label" id="edit-label">Edit</div>
     </div>
+    <div id="doc-bar" class="doc-bar hidden" role="status"></div>
     <div id="panel"></div>
     <div id="editor-container" class="hidden"></div>
     <div id="markdown-container" class="hidden"><div id="markdown-view" class="md-view"></div></div>
@@ -481,6 +482,8 @@ window.addEventListener('click', () => {
 <% if (bean.getAccount()==null) { %>
 makeRequest('welcome','');
 <% } else { %>
+window.aetherUser = "<%=bean.getUserKey()%>";
+window.storageNames = <%=ing.aether.web.AjaxText.script(bean.getStorageNames())%>;
 window.aetherVapidKey = "<%=ing.aether.tools.push.WebPush.publicKey()%>";
 initAppState();
 <% } %>

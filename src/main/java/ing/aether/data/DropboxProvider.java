@@ -514,6 +514,14 @@ public class DropboxProvider implements FileProvider
     }
   }
 
+  @Override
+  public String getVersion(String path) throws Exception
+  {
+    if (remote(path).isEmpty()) return null;
+    Map<String, Object> entry = metadata(path);
+    return entry == null || !"file".equals(entry.get(".tag")) ? null : String.valueOf(entry.get("rev"));
+  }
+
   // Dropbox takes a file whole: what is written is gathered and sent when the stream is closed
   @Override
   public OutputStream getOutputStream(String path) throws Exception

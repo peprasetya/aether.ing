@@ -97,6 +97,14 @@ public class LocalFileProvider implements FileProvider
   public OutputStream getOutputStream(String path) throws Exception {return new FileOutputStream(resolve(path));}
 
   @Override
+  public String getVersion(String path) throws Exception
+  {
+    File file = resolve(path);
+    if (!file.isFile()) return null;
+    return Files.getLastModifiedTime(file.toPath()).to(java.util.concurrent.TimeUnit.NANOSECONDS) + "-" + file.length();
+  }
+
+  @Override
   public void delete(String path, boolean recursive) throws Exception
   {
     File file = resolve(path);

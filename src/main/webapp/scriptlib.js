@@ -134,7 +134,7 @@ function checkExpansion(root) {
         const tempId = content.id || 'tree-' + Math.random().toString(36).substr(2, 9);
         content.id = tempId;
         el.classList.add('loading');
-        makeRequest('tree/' + itemId, 'targetId=' + tempId, false);
+        makeRequest('tree/' + encodePath(itemId), 'targetId=' + tempId, false);
         el.classList.remove('collapsed');
         content.classList.remove('collapsed');
       }
@@ -190,12 +190,8 @@ function alertContents(httpRequest)
       if (newMsgs.length>0)
       {
         var newMsg=newMsgs.item(0).firstChild.data;
-        if (newMsg === "Saved successfully") {
-          setSaveStatus('saved');
-        } else {
-          // An error stays longer: it can list the files that failed
-          showNotification(newMsg, newMsg.indexOf('Error') === 0 ? 8000 : 3000);
-        }
+        // An error stays longer: it can list the files that failed
+        showNotification(newMsg, newMsg.indexOf('Error') === 0 ? 8000 : 3000);
       }
 
       var newHTMLs=xd.getElementsByTagName('replacehtml');
@@ -336,13 +332,22 @@ function clearPanel(loading)
 
 function clearSessionState(keepPanel)
 {
-  if (editor) editor.setValue('');
-  const filenameEl = document.getElementById('current-filename');
-  if (filenameEl)
+  if (pendingEditReview) resolveEditReview(false, true);
+  const unsaved = documentChanged();
+  const kept = keepDraft();
+  if (unsaved && kept) showNotification('You are signed out. Your unsaved text is kept in this browser and comes back when you sign in again.', 15000);
+  if (saveTimeout) clearTimeout(saveTimeout);
+  saveTimeout = null;
+  // Text that could not be kept stays in the (hidden) editor and is saved after the next login
+  if (!unsaved || kept)
   {
-    filenameEl.textContent = 'Untitled';
-    filenameEl.classList.remove('loading');
+    openDoc = null;
+    editorDocUrl = null;
+    blankEditor();
   }
+  openTurn++;
+  hideDocBar();
+  setFileName(null);
   setSaveStatus('');
   currentFileUrl = null;
   window.openedFile = null;
@@ -819,7 +824,7 @@ function reloadTreeFolder(li)
   if (!content || content.tagName !== 'UL') return;
   if (!content.id) content.id = 'tree-' + Math.random().toString(36).substr(2, 9);
   li.classList.add('loading');
-  makeRequest('tree/' + treeFolderKey(li), 'targetId=' + content.id, false);
+  makeRequest('tree/' + encodePath(treeFolderKey(li)), 'targetId=' + content.id, false);
   if (li.classList.contains('collapsed')) toggleFolder(li);
 }
 
@@ -913,14 +918,23 @@ function untickAll()
   updateImageOrderStrip();
 }
 
+// What the storage does with a deleted file, said before it happens
+function deletionNote(path)
+{
+  if (path.indexOf('Google Drive ') === 0) return ' It goes to Google Drive\'s trash.';
+  if (path.indexOf('Dropbox ') === 0) return ' Dropbox keeps deleted files for a while.';
+  return ' This cannot be undone.';
+}
+
 function deleteTickedFiles()
 {
   const paths = tickedPaths();
   if (!paths.length) return;
   const what = paths.length === 1 ? '"' + paths[0].substring(paths[0].lastIndexOf('/') + 1) + '"' : paths.length + ' ticked files';
-  showConfirm('Delete ' + what + '?', function()
+  showConfirm('Delete ' + what + '?' + deletionNote(paths[0]), function()
   {
-    treeOperation('deleteitem/' + paths[0], 'paths=' + encodeURIComponent(JSON.stringify(paths)), 'Deleting ' + (paths.length === 1 ? pathName(paths[0]) : paths.length + ' files') + '…', treeRowsOf(paths));
+    deletedHere = deletedHere.concat(paths);
+    treeOperation('deleteitem/' + encodePath(paths[0]), 'paths=' + encodeURIComponent(JSON.stringify(paths)), 'Deleting ' + (paths.length === 1 ? pathName(paths[0]) : paths.length + ' files') + '…', treeRowsOf(paths));
   }, 'Delete');
 }
 
@@ -973,10 +987,25 @@ function downloadPubkey()
 let lastClickTime = 0;
 let clickTimer = null;
 
+// ===== The open text document =====
+// The text in the editor belongs to exactly one file, openDoc, and that is null until the file's text has arrived:
+// nothing is ever saved for a file that was not read first. A save sends only what changed, so the rest of the file
+// stays byte for byte (line ends, encoding, spacing), and says which version it is based on, so that a change made
+// elsewhere is noticed instead of overwritten. Text that is not stored yet is also kept in this browser.
 let saveTimeout = null;
 const AUTO_SAVE_DELAY = 2000; // 2 seconds
-let lastSavedContent = null; // baseline: content as of last successful save (mirrors server bufferedContent)
-let lastSavedFileUrl = null; // file the baseline belongs to
+const SAVE_RETRY_DELAYS = [3000, 6000, 15000, 30000];
+const NEWS_INTERVAL = 30000;
+const NEWS_IDLE_LIMIT = 30 * 60 * 1000;
+// { url, version, charset, raw, base, eol, saving, waiters, failures, halted, theirs }
+//   raw: the text as the storage has it; base: the same as the editor gives it, every line end a \n
+//   halted: 'conflict', 'gone' or 'encoding': the user decides before anything is saved again
+let openDoc = null;
+let openTurn = 0;       // counts files being opened: the answer for one the user has left again is ignored
+let arrivedDoc = null;
+let docQuiet = 0;       // above 0 while the program itself changes the text
+let draftTimer = null;
+let lastUserInput = Date.now();
 
 // FNV-1a 32-bit; must stay identical to fnv1a() in SaveBean.java
 function fnv1aHash(str)
@@ -997,18 +1026,12 @@ function computeSplice(oldStr, newStr)
   var minLen = Math.min(oldLen, newLen);
   var start = 0;
   while (start < minLen && oldStr.charCodeAt(start) === newStr.charCodeAt(start)) start++;
+  // Never through the middle of an emoji: half a character cannot be sent
+  if (start > 0 && (oldStr.charCodeAt(start - 1) & 0xfc00) === 0xd800) start--;
   var suffix = 0;
   while (suffix < minLen - start && oldStr.charCodeAt(oldLen - 1 - suffix) === newStr.charCodeAt(newLen - 1 - suffix)) suffix++;
+  if (suffix > 0 && (oldStr.charCodeAt(oldLen - suffix) & 0xfc00) === 0xdc00) suffix--;
   return { start: start, deleteCount: oldLen - start - suffix, text: newStr.substring(start, newLen - suffix) };
-}
-
-function isSaveSuccess(httpRequest)
-{
-  try
-  {
-    var msgs = httpRequest.responseXML.getElementsByTagName('message');
-    return msgs.length > 0 && msgs.item(0).firstChild.data === "Saved successfully";
-  } catch (e) { return false; }
 }
 
 function setSaveStatus(status) {
@@ -1017,63 +1040,736 @@ function setSaveStatus(status) {
     if (status === 'saved') el.textContent = '(saved)';
     else if (status === 'unsaved') el.textContent = '(unsaved)';
     else if (status === 'saving') el.textContent = '(saving...)';
+    else if (status === 'failed') el.textContent = '(not saved yet)';
     else el.textContent = '';
+    el.classList.toggle('attention', status === 'failed');
   }
 }
 
-function autoSave(callback) {
-  // An open image is never saved as text: the hidden editor must not write into it
-  if (!editor || !currentFileUrl || isViewerFile(currentFileUrl)) {
-    if (typeof callback === 'function') callback();
+function setFileName(name, loading)
+{
+  const el = document.getElementById('current-filename');
+  if (el)
+  {
+    el.textContent = name || 'Untitled';
+    el.classList.toggle('loading', !!loading);
+  }
+  const count = /^\(\d+\) /.exec(document.title);
+  document.title = (count ? count[0] : '') + (name ? name + ' – aether.ing' : 'aether.ing');
+}
+
+function unixLineEnds(text)
+{
+  return text.indexOf('\r') < 0 ? text : text.replace(/\r\n?/g, '\n');
+}
+
+// Where a position of the editor's text lies in the text as it is stored
+function storedIndex(raw, index)
+{
+  let at = 0;
+  for (let i = 0; i < index; i++) at += raw.charCodeAt(at) === 13 && raw.charCodeAt(at + 1) === 10 ? 2 : 1;
+  return at;
+}
+
+// The changed part of the stored text: { from, count, put, raw }, raw being the whole text afterwards
+function storedChange(doc, text)
+{
+  const s = computeSplice(doc.base, text);
+  const plain = doc.raw === doc.base;
+  const from = plain ? s.start : storedIndex(doc.raw, s.start);
+  const to = plain ? s.start + s.deleteCount : storedIndex(doc.raw, s.start + s.deleteCount);
+  const put = doc.eol === '\n' ? s.text : s.text.replace(/\n/g, doc.eol);
+  return { from: from, count: to - from, put: put, raw: doc.raw.substring(0, from) + put + doc.raw.substring(to) };
+}
+
+// The user's text: while an AI edit is shown for review the editor holds old and new side by side
+function documentText()
+{
+  return pendingEditReview ? pendingEditReview.original : editor.getValue();
+}
+
+function documentChanged()
+{
+  return !!(openDoc && editor && documentText() !== openDoc.base);
+}
+
+function quietly(work)
+{
+  docQuiet++;
+  try { work(); } finally { docQuiet--; }
+}
+
+// Changes the text only where it differs: cursor, scroll position and undo history stay
+function setEditorText(text, origin)
+{
+  const s = computeSplice(editor.getValue(), text);
+  if (!s.deleteCount && !s.text) return;
+  quietly(function() { editor.replaceRange(s.text, editor.posFromIndex(s.start), editor.posFromIndex(s.start + s.deleteCount), origin); });
+}
+
+// ----- The bar above the text, for what the user has to know or decide -----
+function showDocBar(text, buttons)
+{
+  const bar = document.getElementById('doc-bar');
+  if (!bar) return;
+  bar.textContent = '';
+  const label = document.createElement('span');
+  label.className = 'doc-bar-text';
+  label.textContent = text;
+  bar.appendChild(label);
+  (buttons || []).forEach(function(b)
+  {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'p-btn' + (b.main ? ' review-approve' : '');
+    button.textContent = b.label;
+    if (b.title) button.title = b.title;
+    button.onclick = b.run;
+    bar.appendChild(button);
+  });
+  bar.classList.remove('hidden');
+}
+
+function hideDocBar()
+{
+  const bar = document.getElementById('doc-bar');
+  if (bar) bar.classList.add('hidden');
+}
+
+// ----- Opening -----
+// read.jsp hands the text over here; fetchDocument, which asked for it, knows what to do with it
+function documentArrived(info)
+{
+  arrivedDoc = info;
+}
+
+// known: the version the editor has, to ask only whether there is a newer one
+function fetchDocument(url, known, done)
+{
+  makeRequest('read/' + encodePath(url), known ? 'known=' + encodeURIComponent(known) : '', false, function(req)
+  {
+    const info = arrivedDoc;
+    arrivedDoc = null;
+    done(info || { state: req.status === 200 && req.responseXML ? 'login' : 'offline' });
+  });
+}
+
+// Every way of opening a file ends here. after(loaded) runs when its text is in the editor, or could not be brought
+function openFile(url, name, after)
+{
+  flushImageSave();
+  leaveDocument();
+  const turn = ++openTurn;
+  currentFileUrl = url;
+  window.openedFile = url;
+  hideDocBar();
+  setSaveStatus('');
+  setFileName(name || pathName(url), true);
+  updateActionButtons();
+  document.querySelectorAll('.file-item.opened').forEach(function(item) { item.classList.remove('opened'); });
+  treeRowsOf([url]).forEach(function(item) { item.classList.add('opened'); });
+  showView(viewForFile(url));
+  blankEditor();
+  showAddress();
+  loadDocument(url, turn, after);
+}
+
+function loadDocument(url, turn, after)
+{
+  fetchDocument(url, null, function(info)
+  {
+    // Pictures, clips and models: read.jsp has started their viewer
+    if (turn !== openTurn || isViewerFile(url)) return;
+    placeDocument(url, info);
+    if (typeof after === 'function') after(!!openDoc);
+  });
+}
+
+// The address names the project and the file, so a reload or a link comes back to both
+function showAddress()
+{
+  if (!history) return;
+  let address = window.workingDir ? 'tree/' + encodePath(window.workingDir) : '';
+  if (currentFileUrl) address += (address ? '/' : '') + 'read/' + encodePath(currentFileUrl);
+  history.replaceState({ url: address, data: '' }, '', '/' + address);
+}
+
+function blankEditor()
+{
+  if (!editor) return;
+  quietly(function() { editor.setValue(''); });
+  editor.clearHistory();
+  editor.setOption('readOnly', true);
+}
+
+function placeDocument(url, info)
+{
+  const name = info.name || pathName(url);
+  setFileName(name, false);
+  if (info.state === 'login') return;
+  // Gone, but text of this user was never saved: that is shown, with the question what to do
+  const orphan = info.state === 'gone' ? readDraft(url) : null;
+  if (orphan) info = { state: 'text', text: '', version: null, charset: orphan.charset };
+  if (info.state !== 'text')
+  {
+    const again = { label: 'Try again', main: true, run: function() { openFile(url, name); } };
+    const close = { label: 'Close', run: closeDocument };
+    if (info.state === 'gone') showDocBar('There is no "' + name + '" here any more. It may have been renamed, moved or deleted.', [close]);
+    else if (info.state === 'binary') showDocBar('"' + name + '" is not a text file.', [close]);
+    else if (info.state === 'large') showDocBar('"' + name + '" is ' + Math.round(info.size / 1048576) + ' MB: too large for the editor.', [close]);
+    else showDocBar('"' + name + '" could not be opened' + (info.reason ? ': ' + info.reason : ', the server did not answer.'), [again, close]);
     return;
   }
-  
-  const content = editor.getValue();
-  setSaveStatus('saving');
-
-  if (lastSavedContent !== null && lastSavedFileUrl === currentFileUrl)
+  initEditor();
+  if (!editor) return;
+  const crlf = (info.text.match(/\r\n/g) || []).length;
+  openDoc = { url: url, version: info.version, charset: info.charset, raw: info.text, base: unixLineEnds(info.text), eol: '\n', saving: false, waiters: [], failures: 0, halted: null };
+  if (crlf > (openDoc.base.split('\n').length - 1) / 2) openDoc.eol = '\r\n';
+  setEditorLanguage(name);
+  quietly(function() { editor.setValue(openDoc.base); });
+  // Each file has a history of its own: undo must never bring another file's text back
+  editor.clearHistory();
+  editor.setOption('readOnly', false);
+  editor.setCursor(0, 0);
+  editorDocUrl = url;
+  setSaveStatus('');
+  if (orphan)
   {
-    if (content === lastSavedContent)
+    setEditorText(unixLineEnds(orphan.raw), '+draft');
+    documentGone();
+  }
+  else restoreDraft(info);
+  // Every load ends here, a reload of the page too: a document opens the way the last one was looked at
+  const inViewer = isMarkdownFile(url) && markdownViewPreferred();
+  if (inViewer) showView('markdown');
+  setTimeout(function()
+  {
+    editor.refresh();
+    if (!inViewer) editor.focus();
+  }, 10);
+}
+
+// Before another file takes the editor: what is not stored yet is kept here and stored in the background
+function leaveDocument()
+{
+  if (pendingEditReview)
+  {
+    // The AI waits for an answer: the question moves into the chat
+    const data = pendingEditReview.data;
+    resolveEditReview(false, true);
+    showChatPatchApproval(data);
+  }
+  if (saveTimeout) clearTimeout(saveTimeout);
+  saveTimeout = null;
+  const doc = openDoc;
+  if (doc && documentChanged())
+  {
+    const text = documentText();
+    const kept = keepDraft();
+    if (!doc.halted) sendDocument(doc, storedChange(doc, text), false, function(answer)
     {
+      if (answer.result === 'ok')
+      {
+        // Opened again meanwhile: it may have been read just before this change was stored
+        if (currentFileUrl === doc.url) lookForNews();
+        else dropDraft(doc.url);
+      }
+      else if (!kept) showNotification('The last change to ' + pathName(doc.url) + ' could not be saved.', 15000);
+      else if (answer.result !== 'login') setTimeout(storeDrafts, 5000);
+    });
+  }
+  openDoc = null;
+  editorDocUrl = null;
+}
+
+// Puts the file away; the pane shows its start page
+function closeDocument()
+{
+  leaveDocument();
+  openTurn++;
+  currentFileUrl = null;
+  window.openedFile = null;
+  hideDocBar();
+  setSaveStatus('');
+  setFileName(null);
+  blankEditor();
+  updateActionButtons();
+  document.querySelectorAll('.file-item.opened').forEach(function(item) { item.classList.remove('opened'); });
+  showAddress();
+  showView('browser');
+}
+
+// ----- Saving -----
+function saveBody(doc, change, whole, force)
+{
+  let data = 'client=' + aiClientId + '&charset=' + encodeURIComponent(doc.charset) + '&baselen=' + doc.raw.length + '&basehash=' + fnv1aHash(doc.raw);
+  if (force) data += '&force=1';
+  else if (doc.version) data += '&version=' + encodeURIComponent(doc.version);
+  if (whole || force) return data + '&content=' + encodeURIComponent(change.raw);
+  return data + '&patchstart=' + change.from + '&patchdelete=' + change.count + '&content=' + encodeURIComponent(change.put);
+}
+
+// done({ result, version, reason }): what SaveBean answered, or 'login' / 'offline' when the save never reached it
+function sendDocument(doc, change, force, done, whole)
+{
+  makeRequest('save/' + encodePath(doc.url), saveBody(doc, change, whole, force), false, function(req)
+  {
+    const xml = req.status === 200 ? req.responseXML : null;
+    const part = function(name)
+    {
+      const el = xml ? xml.getElementsByTagName(name)[0] : null;
+      return el ? el.textContent.trim() : '';
+    };
+    const answer = { result: part('result') || (xml ? 'login' : 'offline'), version: part('version'), reason: part('reason') };
+    // The server has another text to apply the change to: once more with all of it
+    if (answer.result === 'resync' && !whole) sendDocument(doc, change, force, done, true);
+    else done(answer);
+  });
+}
+
+// Stores the open document if it changed. done(stored) also runs when that has to wait; the text is safe in the draft then
+function autoSave(done)
+{
+  const finish = typeof done === 'function' ? done : function() {};
+  const doc = openDoc;
+  if (saveTimeout) clearTimeout(saveTimeout);
+  saveTimeout = null;
+  if (!doc || !editor || isViewerFile(currentFileUrl)) return finish(true);
+  if (doc.saving)
+  {
+    doc.waiters.push(finish);
+    return;
+  }
+  const text = documentText();
+  if (text === doc.base)
+  {
+    dropDraft(doc.url);
+    if (!doc.halted) setSaveStatus('saved');
+    return finish(true);
+  }
+  if (doc.halted)
+  {
+    keepDraft();
+    return finish(false);
+  }
+  const change = storedChange(doc, text);
+  doc.saving = true;
+  setSaveStatus('saving');
+  sendDocument(doc, change, false, function(answer) { documentSaved(doc, change, text, answer, finish); });
+}
+
+function documentSaved(doc, change, text, answer, finish)
+{
+  doc.saving = false;
+  const waiters = doc.waiters.splice(0);
+  const stored = answer.result === 'ok';
+  if (stored)
+  {
+    doc.version = answer.version;
+    doc.raw = change.raw;
+    doc.base = text;
+    if (doc.failures) showNotification('The connection is back: ' + pathName(doc.url) + ' is saved.');
+    doc.failures = 0;
+  }
+  if (openDoc === doc)
+  {
+    if (stored)
+    {
+      if (documentChanged()) scheduleSave(AUTO_SAVE_DELAY);
+      else
+      {
+        setSaveStatus('saved');
+        dropDraft(doc.url);
+      }
+    }
+    else
+    {
+      const kept = keepDraft();
+      setSaveStatus('failed');
+      if (answer.result === 'conflict') lookForNews(true);
+      else if (answer.result === 'gone') documentGone();
+      else if (answer.result === 'encoding')
+      {
+        doc.halted = 'encoding';
+        showDocBar(answer.reason + '. Remove it, or store the whole file as UTF-8.', [{ label: 'Store as UTF-8', main: true, run: function() { doc.charset = 'UTF-8'; doc.halted = null; hideDocBar(); autoSave(); } }]);
+      }
+      else if (answer.result !== 'login')
+      {
+        if (!doc.failures) showNotification((answer.result === 'offline' ? 'No connection to the server.' : 'Not saved: ' + (answer.reason || answer.result) + '.') + (kept ? ' Your text is kept in this browser and saved as soon as it works again.' : ' Keep this page open: it is tried again.'), 10000);
+        scheduleSave(SAVE_RETRY_DELAYS[Math.min(doc.failures, SAVE_RETRY_DELAYS.length - 1)]);
+        doc.failures++;
+      }
+    }
+  }
+  finish(stored);
+  if (waiters.length) autoSave(function(ok) { waiters.forEach(function(w) { w(ok); }); });
+}
+
+function scheduleSave(delay)
+{
+  if (saveTimeout) clearTimeout(saveTimeout);
+  saveTimeout = setTimeout(autoSave, delay);
+}
+
+// The editor's change event
+function triggerAutoSave()
+{
+  if (docQuiet || !openDoc || isViewerFile(currentFileUrl)) return;
+  if (openDoc.halted === 'encoding')
+  {
+    openDoc.halted = null;
+    hideDocBar();
+  }
+  if (!draftTimer) draftTimer = setTimeout(keepDraft, openDoc.base.length > 500000 ? 2000 : 400);
+  if (openDoc.halted) return;
+  if (!openDoc.failures) setSaveStatus('unsaved');
+  scheduleSave(AUTO_SAVE_DELAY);
+}
+
+// ----- Changes made elsewhere: another device, the AI, a program on the server -----
+function lookForNews(conflict)
+{
+  const doc = openDoc;
+  if (!doc || doc.looking || doc.saving || pendingEditReview || (doc.halted && doc.halted !== 'encoding')) return;
+  const asked = doc.version;
+  doc.looking = true;
+  fetchDocument(doc.url, asked || '-', function(info)
+  {
+    doc.looking = false;
+    if (openDoc !== doc || pendingEditReview) return;
+    if (doc.saving || doc.version !== asked) return;
+    if (info.state === 'text') takeNews(info);
+    else if (info.state === 'gone') documentGone();
+    // The save was refused, yet nothing is newer: what was in the way (an AI edit being written) is about to land
+    else if (conflict === true) scheduleSave(3000);
+  });
+}
+
+function baseOn(doc, info)
+{
+  doc.raw = info.text;
+  doc.base = unixLineEnds(info.text);
+  doc.version = info.version;
+  doc.charset = info.charset;
+  doc.failures = 0;
+}
+
+function takeNews(info)
+{
+  const doc = openDoc;
+  const theirs = unixLineEnds(info.text);
+  const mine = documentText();
+  if (mine === doc.base || mine === theirs)
+  {
+    setEditorText(theirs, '+news');
+    baseOn(doc, info);
+    dropDraft(doc.url);
+    setSaveStatus('saved');
+    return;
+  }
+  const a = computeSplice(doc.base, mine);
+  const b = computeSplice(doc.base, theirs);
+  const between = a.start < b.start ? doc.base.substring(a.start + a.deleteCount, b.start) : doc.base.substring(b.start + b.deleteCount, a.start);
+  const apart = a.start < b.start ? a.start + a.deleteCount < b.start : b.start + b.deleteCount < a.start;
+  // On different lines both changes can stay
+  if (apart && between.indexOf('\n') >= 0)
+  {
+    const at = b.start < a.start ? b.start : b.start + a.text.length - a.deleteCount;
+    quietly(function() { editor.replaceRange(b.text, editor.posFromIndex(at), editor.posFromIndex(at + b.deleteCount), '+news'); });
+    baseOn(doc, info);
+    showNotification(pathName(doc.url) + ' was changed elsewhere too. Both changes are in the text now.', 6000);
+    scheduleSave(200);
+    return;
+  }
+  documentConflict(info, '"' + pathName(doc.url) + '" was changed elsewhere, in the same place as your text.');
+}
+
+function documentConflict(info, text)
+{
+  const doc = openDoc;
+  doc.halted = 'conflict';
+  setSaveStatus('failed');
+  keepDraft();
+  const settle = function(mine)
+  {
+    // The version not chosen stays within reach: undo brings it back
+    const theirs = unixLineEnds(info.text);
+    const own = documentText();
+    setEditorText(theirs, '+theirs');
+    if (mine) setEditorText(own, '+mine');
+    baseOn(doc, info);
+    doc.halted = null;
+    hideDocBar();
+    if (mine) autoSave();
+    else
+    {
+      dropDraft(doc.url);
       setSaveStatus('saved');
-      if (typeof callback === 'function') callback();
+    }
+    showNotification('Undo (Ctrl+Z) brings the other version back.', 5000);
+  };
+  showDocBar(text + ' Which one counts?', [{ label: 'Keep mine', main: true, run: function() { settle(true); } }, { label: 'Use the other one', run: function() { settle(false); } }]);
+}
+
+function documentGone()
+{
+  const doc = openDoc;
+  if (!doc) return;
+  doc.halted = 'gone';
+  const again = function()
+  {
+    const text = documentText();
+    sendDocument(doc, storedChange(doc, text), true, function(answer)
+    {
+      if (answer.result !== 'ok')
+      {
+        showNotification('Not saved: ' + (answer.reason || 'the server did not answer') + '.', 8000);
+        return;
+      }
+      doc.halted = null;
+      hideDocBar();
+      documentSaved(doc, storedChange(doc, text), text, answer, function() {});
+      refreshTreeExplorer();
+    });
+  };
+  showDocBar('"' + pathName(doc.url) + '" was deleted, renamed or moved elsewhere. Its text is still here.', [{ label: 'Save it again', main: true, run: again }, { label: 'Close', run: function() { dropDraft(doc.url); openDoc = null; closeDocument(); } }]);
+}
+
+// file_changed, file_moved and file_deleted from the server (FileNews): the open file and the project follow
+function documentNews(news)
+{
+  const within = function(path, item) { return !!path && (path === item || path.indexOf(item + '/') === 0); };
+  if (news.type === 'file_changed')
+  {
+    if (openDoc && news.path === openDoc.url && news.client !== aiClientId && news.version !== openDoc.version) setTimeout(lookForNews, 100);
+    return;
+  }
+  if (news.type === 'file_moved')
+  {
+    if (within(window.workingDir, news.from)) window.workingDir = news.to + window.workingDir.substring(news.from.length);
+    if (within(currentFileUrl, news.from))
+    {
+      const to = news.to + currentFileUrl.substring(news.from.length);
+      if (!openDoc || isViewerFile(to) || isViewerFile(currentFileUrl)) openFile(to);
+      else
+      {
+        dropDraft(openDoc.url);
+        currentFileUrl = window.openedFile = openDoc.url = editorDocUrl = to;
+        setFileName(pathName(to), false);
+        setEditorLanguage(pathName(to));
+        if (documentChanged()) keepDraft();
+        updateMarkdownTools(isMarkdownFile(to) && !document.getElementById('markdown-container').classList.contains('hidden') ? 'markdown' : 'editor');
+      }
+    }
+    showAddress();
+    return;
+  }
+  if (news.type === 'file_deleted' && within(currentFileUrl, news.path))
+  {
+    // Deleted right here: the user knows. Anybody else's deletion is shown, the text stays until they decide
+    if (deletedHere.indexOf(news.path) >= 0 || !openDoc)
+    {
+      if (openDoc) dropDraft(openDoc.url);
+      openDoc = null;
+      closeDocument();
+    }
+    else documentGone();
+  }
+}
+
+// Paths this page has asked the server to delete
+let deletedHere = [];
+
+// ----- Text that is not stored yet, kept in this browser until it is -----
+function draftPrefix()
+{
+  return 'aether.draft.' + window.aetherUser + ':';
+}
+
+// False when the text could not be kept (private window, full storage)
+function keepDraft()
+{
+  if (draftTimer) clearTimeout(draftTimer);
+  draftTimer = null;
+  const doc = openDoc;
+  if (!doc || !editor) return true;
+  if (!documentChanged())
+  {
+    dropDraft(doc.url);
+    return true;
+  }
+  if (!window.aetherUser) return false;
+  const draft = { raw: storedChange(doc, documentText()).raw, version: doc.version, charset: doc.charset, baseLen: doc.raw.length, baseHash: fnv1aHash(doc.raw), conflict: doc.halted === 'conflict', time: Date.now() };
+  try
+  {
+    localStorage.setItem(draftPrefix() + doc.url, JSON.stringify(draft));
+    return true;
+  }
+  catch (e) { return false; }
+}
+
+function readDraft(url)
+{
+  try { return JSON.parse(localStorage.getItem(draftPrefix() + url)); } catch (e) { return null; }
+}
+
+function dropDraft(url)
+{
+  if (openDoc && openDoc.url === url && draftTimer)
+  {
+    clearTimeout(draftTimer);
+    draftTimer = null;
+  }
+  try { localStorage.removeItem(draftPrefix() + url); } catch (e) {}
+}
+
+function draftUrls()
+{
+  const out = [];
+  try { for (let i = 0; i < localStorage.length; i++) if (localStorage.key(i).indexOf(draftPrefix()) === 0) out.push(localStorage.key(i).substring(draftPrefix().length)); } catch (e) {}
+  return out;
+}
+
+// The file has just been opened: text of the last time that never reached the storage comes back
+function restoreDraft(info)
+{
+  const draft = readDraft(openDoc.url);
+  if (!draft || typeof draft.raw !== 'string') return;
+  if (draft.raw === info.text)
+  {
+    dropDraft(openDoc.url);
+    return;
+  }
+  setEditorText(unixLineEnds(draft.raw), '+draft');
+  if (!draft.conflict && draft.baseLen === info.text.length && draft.baseHash === fnv1aHash(info.text))
+  {
+    showNotification('Your last changes, which were not saved yet, are back.', 6000);
+    setSaveStatus('unsaved');
+    scheduleSave(500);
+  }
+  else documentConflict(info, 'Your text of ' + new Date(draft.time).toLocaleString() + ' was never saved, and the file was changed since.');
+}
+
+// Drafts of files that are not open (the page was closed, the connection dropped): stored now, unless the file changed
+let storingDrafts = false;
+let draftsReported = [];
+
+function storeDrafts()
+{
+  if (storingDrafts || !window.aetherUser) return;
+  const waiting = draftUrls().filter(function(url) { return url !== currentFileUrl; });
+  storingDrafts = true;
+  const next = function()
+  {
+    const url = waiting.shift();
+    const draft = url ? readDraft(url) : null;
+    if (!url)
+    {
+      storingDrafts = false;
       return;
     }
-    var splice = computeSplice(lastSavedContent, content);
-    var data = 'patchstart=' + splice.start + '&patchdelete=' + splice.deleteCount +
-               '&baselen=' + lastSavedContent.length + '&basehash=' + fnv1aHash(lastSavedContent) +
-               '&content=' + encodeURIComponent(splice.text);
-    makeRequest('save/' + currentFileUrl, data, false, (req) => {
-      if (isSaveSuccess(req))
+    // A moment ago: another tab is typing it and saves it itself
+    if (!draft || draft.conflict || Date.now() - draft.time < 10000) return next();
+    const body = 'client=' + aiClientId + '&charset=' + encodeURIComponent(draft.charset) + '&baselen=' + draft.baseLen + '&basehash=' + draft.baseHash + (draft.version ? '&version=' + encodeURIComponent(draft.version) : '') + '&content=' + encodeURIComponent(draft.raw);
+    fetch('/save/' + encodePath(url) + '?ajaxcall=1', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body }).then(function(r) { return r.text(); }).then(function(xml)
+    {
+      const result = /<result>(\w+)<\/result>/.exec(xml);
+      if (result && result[1] === 'ok')
       {
-        lastSavedContent = content;
-        if (typeof callback === 'function') callback();
+        dropDraft(url);
+        showNotification('Saved your last changes to ' + pathName(url) + '.', 5000);
       }
-      else fullSave(content, callback); // server buffer out of sync — resend everything once
-    });
-    console.log("Auto-saving (delta):", currentFileUrl, splice.deleteCount + " deleted, " + splice.text.length + " inserted");
-    return;
-  }
-
-  fullSave(content, callback);
+      else if (result && draftsReported.indexOf(url) < 0)
+      {
+        draftsReported.push(url);
+        showNotification(pathName(url) + ' has text of yours that is not saved: the file was changed, moved or deleted since. Open it to decide.', 12000);
+      }
+      if (result) next();
+      else storingDrafts = false;
+    }).catch(function() { storingDrafts = false; });
+  };
+  next();
 }
 
-function fullSave(content, callback)
+// The page is going away or into the background. True when nothing can be lost
+function saveBeforeLeaving()
 {
-  // Capture the target now: the user may switch files before the response arrives
-  var url = currentFileUrl;
-  makeRequest('save/' + url, 'content=' + encodeURIComponent(content), false, (req) => {
-    if (isSaveSuccess(req)) { lastSavedContent = content; lastSavedFileUrl = url; }
-    if (typeof callback === 'function') callback();
-  });
-  console.log("Auto-saving (full):", url);
+  if (!documentChanged()) return true;
+  const doc = openDoc;
+  const kept = keepDraft();
+  if (doc.halted || doc.failures) return false;
+  const body = saveBody(doc, storedChange(doc, documentText()), false, false);
+  // What a browser still sends after the page is gone is limited to 64 KB
+  if (body.length > 60000) return false;
+  try
+  {
+    fetch('/save/' + encodePath(doc.url) + '?ajaxcall=1', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body }).catch(function() {});
+  }
+  catch (e) { return false; }
+  return kept;
 }
 
-function triggerAutoSave() {
-  if (isViewerFile(currentFileUrl)) return;
-  setSaveStatus('unsaved');
-  if (saveTimeout) clearTimeout(saveTimeout);
-  saveTimeout = setTimeout(autoSave, AUTO_SAVE_DELAY);
+window.addEventListener('beforeunload', function(e)
+{
+  if (saveBeforeLeaving()) return;
+  e.preventDefault();
+  e.returnValue = '';
+});
+
+// A phone that switches apps may never come back to this page: save at once, not in two seconds
+document.addEventListener('visibilitychange', function()
+{
+  if (document.hidden)
+  {
+    if (documentChanged())
+    {
+      keepDraft();
+      autoSave();
+    }
+  }
+  else lookForNews();
+});
+window.addEventListener('focus', function() { lookForNews(); });
+window.addEventListener('online', saveWaiting);
+
+// The connection is back
+function saveWaiting()
+{
+  if (openDoc && openDoc.failures) autoSave();
+  storeDrafts();
+}
+
+['keydown', 'pointerdown'].forEach(function(type)
+{
+  document.addEventListener(type, function()
+  {
+    const slept = Date.now() - lastUserInput > NEWS_IDLE_LIMIT;
+    lastUserInput = Date.now();
+    if (slept) lookForNews();
+  }, true);
+});
+// Not while nobody is there: asking would keep the login of an abandoned page alive for ever
+setInterval(function()
+{
+  if (!document.hidden && Date.now() - lastUserInput < NEWS_IDLE_LIMIT) lookForNews();
+}, NEWS_INTERVAL);
+
+// ----- Logging out -----
+function logout()
+{
+  const leave = function()
+  {
+    draftUrls().forEach(dropDraft);
+    openDoc = null;
+    clearSessionState();
+    makeRequest('logout', '', false);
+  };
+  autoSave(function(stored)
+  {
+    const left = draftUrls();
+    if (stored && !left.length) leave();
+    else showConfirm('Not everything is saved: ' + (left.length ? left.map(pathName).join(', ') : pathName(currentFileUrl)) + '. Log out and lose those changes?', leave, 'Log out');
+  });
 }
 
 function updateActionButtons() {
@@ -1122,7 +1818,7 @@ function showNewItemDialog(type, parent) {
       }
       
       if (!parentUrl) return;
-      treeOperation('new/' + parentUrl, 'name=' + encodeURIComponent(name) + '&type=' + type, 'Creating ' + name + '…', null, parentUrl);
+      treeOperation('new/' + encodePath(parentUrl), 'name=' + encodeURIComponent(name) + '&type=' + type, 'Creating ' + name + '…', null, parentUrl);
     }
   };
   dialog.addEventListener('close', onClose);
@@ -1249,7 +1945,7 @@ function showItemMenu(event, kebabEl) {
   del.textContent = 'Delete';
   del.onclick = function() {
     closeItemMenu();
-    showConfirm('Delete "' + itemName + '"?', function() { treeOperation('deleteitem/' + itemPath, '', 'Deleting ' + itemName + '…', [li]); }, 'Delete');
+    showConfirm('Delete "' + itemName + '"?' + deletionNote(itemPath), function() { deletedHere.push(itemPath); treeOperation('deleteitem/' + encodePath(itemPath), '', 'Deleting ' + itemName + '…', [li]); }, 'Delete');
   };
   menu.appendChild(del);
 
@@ -1303,7 +1999,7 @@ function showRenameDialog(path, currentName) {
     if (dialog.returnValue === 'create') {
       const newName = input.value.trim();
       if (!newName || newName === currentName) return;
-      treeOperation('rename/' + path, 'newname=' + encodeURIComponent(newName), 'Renaming ' + currentName + '…', treeRowsOf([path]));
+      treeOperation('rename/' + encodePath(path), 'newname=' + encodeURIComponent(newName), 'Renaming ' + currentName + '…', treeRowsOf([path]));
     }
   };
   dialog.addEventListener('close', onClose);
@@ -1337,8 +2033,8 @@ function pasteMovedItem(folder) {
   const target = typeof folder === 'string' ? folder : window.workingDir;
   if (!window.cutItem || !target) return;
   const text = 'Moving ' + window.cutItem.name + ' to ' + treeFolderName(target) + '…';
-  if (window.cutItem.paths) treeOperation('movefile/' + window.cutItem.paths[0], 'paths=' + encodeURIComponent(JSON.stringify(window.cutItem.paths)) + '&folder=' + encodeURIComponent(target), text, treeRowsOf(window.cutItem.paths), target);
-  else treeOperation('movefile/' + window.cutItem.path, 'destination=' + encodeURIComponent(target + '/' + window.cutItem.name), text, treeRowsOf([window.cutItem.path]), target);
+  if (window.cutItem.paths) treeOperation('movefile/' + encodePath(window.cutItem.paths[0]), 'paths=' + encodeURIComponent(JSON.stringify(window.cutItem.paths)) + '&folder=' + encodeURIComponent(target), text, treeRowsOf(window.cutItem.paths), target);
+  else treeOperation('movefile/' + encodePath(window.cutItem.path), 'destination=' + encodeURIComponent(target + '/' + window.cutItem.name), text, treeRowsOf([window.cutItem.path]), target);
   cancelMoveItem();
 }
 
@@ -1443,7 +2139,7 @@ function treeItemClick(event) {
           const tempId = content.id || 'tree-' + Math.random().toString(36).substr(2, 9);
           content.id = tempId;
           el.classList.add('loading');
-          makeRequest('tree/' + itemId, 'targetId=' + tempId, false);
+          makeRequest('tree/' + encodePath(itemId), 'targetId=' + tempId, false);
         }
         toggleFolder(el);
       }
@@ -1457,62 +2153,8 @@ function treeItemClick(event) {
       return;
     }
 
-    const statusEl = document.getElementById('save-status');
-    const isUnsaved = statusEl && statusEl.textContent === '(unsaved)';
-    
-    if (isUnsaved || saveTimeout) {
-      if (saveTimeout) clearTimeout(saveTimeout);
-      saveTimeout = null;
-      autoSave(() => openFileAction(url, el));
-    } else {
-      openFileAction(url, el);
-    }
+    openFile(url, name);
   }
-}
-
-function openFileAction(url, el) {
-  flushImageSave();
-  currentFileUrl = url;
-  window.openedFile = url;
-  updateActionButtons();
-  
-  // Update highlighting
-  document.querySelectorAll('.file-item.opened').forEach(item => {
-    item.classList.remove('opened');
-  });
-  el.classList.add('opened');
-
-  showView(viewForFile(url));
-  
-  // IMMEDIATELY show loading state and clear content
-  const filenameEl = document.getElementById('current-filename');
-  if (filenameEl) {
-    const span = el.querySelector('span');
-    const name = span ? span.textContent.substring(span.innerHTML.indexOf('>') + 1).trim() : 'Unknown';
-    filenameEl.textContent = name;
-    filenameEl.classList.add('loading');
-  }
-
-  if (editor) {
-    editor.off('change', triggerAutoSave);
-    editor.setValue('');
-    editor.on('change', triggerAutoSave);
-    setSaveStatus('');
-  }
-  lastSavedContent = null;
-  lastSavedFileUrl = null;
-
-  // 1. Construct the combined human-readable URL for the address bar
-  let combinedUrl = 'read/' + url;
-  if (window.workingDir) {
-    combinedUrl = 'tree/' + window.workingDir + '/read/' + url;
-  }
-  
-  // 2. Update the Browser URL manually
-  if (history) history.replaceState({url: combinedUrl, data:''}, "", "/" + combinedUrl);  
-
-  // 3. Fetch the file content via its simple path
-  makeRequest('read/' + url, null, false);
 }
 
 function selectWorkingDirectory(el) {
@@ -1531,10 +2173,7 @@ function selectWorkingDirectory(el) {
   updateActionButtons();
   console.log("Working Directory selected:", url, "ID:", itemId);
   
-  // Update browser URL while preserving current file if any
-  let combinedUrl = 'tree/' + itemId;
-  if (currentFileUrl) combinedUrl += '/read/' + currentFileUrl;
-  if (history) history.replaceState({url: combinedUrl, data:''}, "", "/" + combinedUrl);
+  showAddress();
 
   const content = el.nextElementSibling;
   const callback = () => {
@@ -1547,10 +2186,10 @@ function selectWorkingDirectory(el) {
     content.id = tempId;
     el.classList.add('loading');
     // Use targetId to make it surgical - only update THIS folder
-    makeRequest('tree/' + itemId, 'targetId=' + tempId + '&setWD=1', false, callback);
+    makeRequest('tree/' + encodePath(itemId), 'targetId=' + tempId + '&setWD=1', false, callback);
     if (el.classList.contains('collapsed')) toggleFolder(el);
   } else {
-    makeRequest('tree/' + itemId, 'setWD=1', false, callback);
+    makeRequest('tree/' + encodePath(itemId), 'setWD=1', false, callback);
   }
 }
 
@@ -1812,105 +2451,42 @@ function showDialog(url, data) {
   dialog.showModal();
   makeRequest(url, data, false);
 }
-function updateEditorFromBuffer() {
-  console.log("DEBUG: updateEditorFromBuffer() started");
-  const buffer = document.getElementById('file-content-buffer');
-  if (!buffer) { console.log("DEBUG: buffer element not found"); return; }
-  if (!editor) { console.log("DEBUG: editor instance not found"); return; }
+// How a file is edited: its language, and whether it is code or prose
+function setEditorLanguage(name)
+{
+  const filename = (name || '').toLowerCase();
+  let mode = 'markdown';
+  let isCoding = true;
+  if (filename.endsWith('.py')) mode = 'python';
+  else if (filename.endsWith('.java')) mode = 'text/x-java';
+  else if (filename.endsWith('.js')) mode = 'javascript';
+  else if (filename.endsWith('.css')) mode = 'css';
+  else if (/\.(html|htm|jsp|php|asp|aspx)$/.test(filename)) mode = 'htmlmixed';
+  else if (filename.endsWith('.sh')) mode = 'shell';
+  else if (filename.endsWith('.c') || filename.endsWith('.cpp')) mode = 'text/x-csrc';
+  else if (filename.endsWith('.csv')) mode = 'text/plain';
+  else if (filename.endsWith('.json')) mode = { name: 'javascript', json: true };
+  else if (filename.endsWith('.xml')) mode = 'xml';
+  else isCoding = false;
 
-  let content = buffer.value;
-  console.log("DEBUG: Buffer content length:", content.length);
-  buffer.value = '';
-
-  // Determine mode from filename
-  const filenameEl = document.getElementById('current-filename');
-  const filename = filenameEl ? filenameEl.textContent.toLowerCase() : "";
-  console.log("DEBUG: Filename for mode detection:", filename);
-  
-  let mode = "markdown";
-  let isCoding = false;
-  let indentUnit = 2;
-
-  try {
-    if (filename.endsWith('.py')) { mode = "python"; isCoding = true; }
-    else if (filename.endsWith('.java')) { mode = "text/x-java"; isCoding = true; }
-    else if (filename.endsWith('.js')) { mode = "javascript"; isCoding = true; }
-    else if (filename.endsWith('.css')) { mode = "css"; isCoding = true; }
-    else if (filename.endsWith('.html') || filename.endsWith('.htm') || filename.endsWith('.jsp') || 
-             filename.endsWith('.php') || filename.endsWith('.asp') || filename.endsWith('.aspx')) {
-      mode = "htmlmixed";
-      isCoding = true;
-      if (content.length < 500000) content = formatXml(content); // Only beautify if not too huge
-    }
-    else if (filename.endsWith('.sh')) { mode = "shell"; isCoding = true; }
-    else if (filename.endsWith('.php')) { mode = "application/x-httpd-php"; isCoding = true; }
-    else if (filename.endsWith('.c') || filename.endsWith('.cpp')) { mode = "text/x-csrc"; isCoding = true; }
-    else if (filename.endsWith('.csv')) { mode = "text/plain"; isCoding = true; }
-    else if (filename.endsWith('.json')) {
-      mode = {name: "javascript", json: true};
-      isCoding = true;
-      try { 
-        if (content.length < 500000) content = JSON.stringify(JSON.parse(content), null, 2); 
-      } catch (e) { console.log("DEBUG: JSON parse failed", e); }
-    } else if (filename.endsWith('.xml')) {
-      mode = "xml";
-      isCoding = true;
-      if (content.length < 500000) content = formatXml(content);
-    } else if (filename.endsWith('.txt') || filename.endsWith('.md')) { mode = "markdown"; isCoding = false; }
-
-    console.log("DEBUG: Setting editor options - mode:", mode, "isCoding:", isCoding);
-    editor.setOption("mode", mode);
-    editor.setOption("lineNumbers", isCoding);
-    editor.setOption("lineWrapping", !isCoding);
-    // Prose gets the phone keyboard's word suggestions, autocorrect and capitals; CodeMirror turns all three
-    // off by default, and iOS then inserts only the first letter of a chosen suggestion. Code keeps them off
-    editor.setOption("spellcheck", !isCoding);
-    editor.setOption("autocorrect", !isCoding);
-    editor.setOption("autocapitalize", !isCoding);
-    editor.setOption("indentUnit", indentUnit);
-    editor.setOption("tabSize", indentUnit);
-    
-    console.log("DEBUG: Calling editor.setValue()");
-    editor.off('change', triggerAutoSave);
-    editor.setValue(content);
-    editor.setCursor(editor.lineCount(), 0);
-    editor.on('change', triggerAutoSave);
-    if (saveTimeout) { clearTimeout(saveTimeout); saveTimeout = null; }
-    lastSavedContent = content;
-    lastSavedFileUrl = currentFileUrl;
-    editorDocUrl = currentFileUrl;
-    setSaveStatus(''); // Clear status on load
-    // Every load ends here, a reload of the page too: a document opens the way the last one was looked at
-    const inViewer = isMarkdownFile(currentFileUrl) && markdownViewPreferred();
-    if (inViewer) showView('markdown');
-    setTimeout(() => {
-      editor.refresh();
-      if (!inViewer) editor.focus();
-    }, 10);
-    console.log("DEBUG: updateEditorFromBuffer() finished successfully");
-  } catch (err) {
-    console.error("DEBUG: Error in updateEditorFromBuffer():", err);
-  }
+  editor.setOption('mode', mode);
+  editor.setOption('lineNumbers', isCoding);
+  editor.setOption('lineWrapping', !isCoding);
+  // Prose gets the phone keyboard's word suggestions, autocorrect and capitals; CodeMirror turns all three
+  // off by default, and iOS then inserts only the first letter of a chosen suggestion. Code keeps them off
+  editor.setOption('spellcheck', !isCoding);
+  editor.setOption('autocorrect', !isCoding);
+  editor.setOption('autocapitalize', !isCoding);
+  editor.setOption('indentUnit', 2);
+  editor.setOption('tabSize', 2);
 }
 
-function formatXml(xml) {
-  let formatted = '';
-  let reg = /(>)(<)(\/*)/g;
-  xml = xml.replace(reg, '$1\r\n$2$3');
-  let pad = 0;
-  xml.split('\r\n').forEach(function(node) {
-    let indent = 0;
-    if (node.match( /.+<\/\w[^>]*>$/ )) indent = 0;
-    else if (node.match( /^<\/\w/ )) {
-      if (pad !== 0) pad -= 1;
-    } else if (node.match( /^<\w[^>]*[^\/]>.*$/ )) indent = 1;
-    else indent = 0;
-    let padding = '';
-    for (let i = 0; i < pad; i++) padding += '  ';
-    formatted += padding + node + '\r\n';
-    pad += indent;
-  });
-  return formatted.trim();
+// Whether an address part (still encoded) names one of the user's storages
+function isStorageName(part)
+{
+  if (!part) return false;
+  if (!window.storageNames || !window.storageNames.length) return true;
+  return window.storageNames.indexOf(decodeURIComponent(part)) >= 0;
 }
 
 function initAppState() 
@@ -1926,7 +2502,8 @@ function initAppState()
     let readIdx = -1;
     for (let i = 0; i < parts.length; i++) {
       if (parts[i] === 'tree' && treeIdx === -1) treeIdx = i;
-      if (parts[i] === 'read' && readIdx === -1) readIdx = i;
+      // A folder can be called "read" too: the word divides the address only where a storage's name follows
+      if (parts[i] === 'read' && readIdx === -1 && treeIdx !== -1 && isStorageName(parts[i + 1])) readIdx = i;
     }
 
     if (treeIdx !== -1 && readIdx !== -1 && readIdx > treeIdx) {
@@ -1943,15 +2520,13 @@ function initAppState()
 
       window.workingDir = wd;
       window.expandTarget = wd;
-      currentFileUrl = fileUrl;
       window.openedFile = fileUrl;
-
-      showView('editor');
+      setFileName(pathName(fileUrl), true);
       // Sequential requests to ensure session is anchored
-      makeRequest('tree/' + wd, '', false, function()
+      makeRequest('tree/' + encodePath(wd), '', false, function()
       {
         makeRequest('menu', '', false);
-        makeRequest('read/' + fileUrl, null, false);
+        openFile(fileUrl);
       });
     }
     else
@@ -1961,21 +2536,15 @@ function initAppState()
       
       if (command === 'read') 
       {
-        currentFileUrl = url;
-        window.openedFile = url;
         window.expandTarget = url;
-        if (typeof updateActionButtons === 'function') updateActionButtons();
-        showView('editor');
-        makeRequest('read/' + url, null, false, function()
-        {
-          makeRequest('menu', '', false);
-        });
+        openFile(url, null, function() { makeRequest('menu', '', false); });
+        if (isViewerFile(url)) makeRequest('menu', '', false);
       } else if (command === 'tree') 
       {
         window.expandTarget = url;
         window.workingDir = url;
         if (typeof updateActionButtons === 'function') updateActionButtons();
-        makeRequest('tree/' + url, '', false, function()
+        makeRequest('tree/' + encodePath(url), '', false, function()
         {
           makeRequest('menu', '', false);
         });
@@ -1992,14 +2561,10 @@ function initAppState()
       // After menu is loaded, check if session had a working dir or opened file
       if (window.workingDir || window.openedFile) {
         console.log("Restoring from session - WD:", window.workingDir, "File:", window.openedFile);
-        if (window.openedFile) {
-          currentFileUrl = window.openedFile;
-          showView('editor');
-          makeRequest('read/' + window.openedFile, null, false);
-        }
+        if (window.openedFile) openFile(window.openedFile);
         if (window.workingDir) {
           // Sync sidebar to WD
-          makeRequest('tree/' + window.workingDir, '', false);
+          makeRequest('tree/' + encodePath(window.workingDir), '', false);
         }
       }
     });
@@ -2323,8 +2888,8 @@ function openRunDeepLink(runId, wd, chatId)
   if (!wd) { showNotification('This run is no longer available.'); return; }
   window.workingDir = wd;
   window.expandTarget = wd;
-  try { history.replaceState(null, '', '/tree/' + wd); } catch (e) {}
-  makeRequest('tree/' + wd, '', false, function() {
+  try { history.replaceState(null, '', '/tree/' + encodePath(wd)); } catch (e) {}
+  makeRequest('tree/' + encodePath(wd), '', false, function() {
     if (chatId) wsSend(JSON.stringify({ type: 'switch_session', id: chatId }));
     showPane('chat');
   });
@@ -2705,6 +3270,8 @@ function onAIWsOpen()
   startWsKeepalive();
   requestChatSyncIfEmpty();
   updateCharacterBar();
+  saveWaiting();
+  lookForNews();
 }
 
 function onAIWsClose()
@@ -3078,6 +3645,7 @@ function onAIWsMessage(event)
     treeApplyChanges(data.changes);
     return;
   }
+  if (data.type === 'file_changed' || data.type === 'file_moved' || data.type === 'file_deleted') { documentNews(data); return; }
   if (data.type === 'view_state')
   {
     setViewedRun(data.run);
@@ -3134,7 +3702,7 @@ function onAIWsMessage(event)
   } else if (data.type === 'plaintext')
   {
     // Stream content directly into the editor at end of document (never into a hidden editor behind an image)
-    if (editor && !isViewerFile(currentFileUrl))
+    if (editor && openDoc && !pendingEditReview)
     {
       editor.operation(function() {
         // Place cursor at end of document
@@ -3513,21 +4081,13 @@ function removeToolProgress()
 // Open a file in the editor pane by its resolved path (no tree element required)
 function openFileInEditor(fullPath)
 {
-  flushImageSave();
-  currentFileUrl = fullPath;
-  window.openedFile = fullPath;
-  lastSavedContent = null;
-  lastSavedFileUrl = null;
-  const filenameEl = document.getElementById('current-filename');
-  if (filenameEl)
-  {
-    var slash = fullPath.lastIndexOf('/');
-    filenameEl.textContent = slash === -1 ? fullPath : fullPath.substring(slash + 1);
-    filenameEl.classList.add('loading');
-  }
-  updateActionButtons();
-  showView(viewForFile(fullPath));
-  makeRequest('read/' + fullPath, null, false);
+  openFile(fullPath);
+}
+
+// A file just made in the explorer
+function openNewFile(path)
+{
+  openFile(path);
 }
 
 // Re-list the working directory in the sidebar after the AI changed files on disk
@@ -3555,13 +4115,13 @@ function refreshTreeExplorer()
       if (content && (content.classList.contains('folder-content') || content.tagName === 'UL'))
       {
         if (!content.id) content.id = 'tree-' + Math.random().toString(36).substr(2, 9);
-        makeRequest('tree/' + window.workingDir, 'targetId=' + content.id, false);
+        makeRequest('tree/' + encodePath(window.workingDir), 'targetId=' + content.id, false);
         if (el.classList.contains('collapsed')) toggleFolder(el);
         return;
       }
     }
   }
-  makeRequest('tree/' + window.workingDir, '', false);
+  makeRequest('tree/' + encodePath(window.workingDir), '', false);
 }
 
 function appendToolCall(name, args, log, sub)
@@ -3697,6 +4257,11 @@ function insertAtCursor(text, target)
   }
 
   if (!editor) return;
+  if (!openDoc || pendingEditReview)
+  {
+    showNotification('Open the document that should receive the text first.');
+    return;
+  }
   
   if (target === 'endContent')
   {
@@ -4101,30 +4666,17 @@ function tryEditReview(data)
 
   if (fullPath === currentFileUrl)
   {
-    if (saveTimeout)
-    {
-      // Flush pending edits first so the server patches the same content we preview
-      clearTimeout(saveTimeout);
-      saveTimeout = null;
-      autoSave(function() { if (!applyEditPreview(data, edits, newContent)) showChatPatchApproval(data); });
-      return true;
-    }
-    return applyEditPreview(data, edits, newContent);
+    if (!openDoc) return false;
+    // Flush pending edits first so the server patches the same content we preview
+    autoSave(function(stored) { if (!stored || !applyEditPreview(data, edits, newContent)) showChatPatchApproval(data); });
+    return true;
   }
 
   // Target file is not open: load it through the normal read flow, then preview
-  currentFileUrl = fullPath;
-  window.openedFile = fullPath;
-  lastSavedContent = null;
-  lastSavedFileUrl = null;
-  const filenameEl = document.getElementById('current-filename');
-  if (filenameEl)
+  openFile(fullPath, null, function(loaded)
   {
-    var slash = fullPath.lastIndexOf('/');
-    filenameEl.textContent = slash === -1 ? fullPath : fullPath.substring(slash + 1);
-  }
-  showView('editor');
-  makeRequest('read/' + fullPath, null, false, function() {
+    if (!loaded) return showChatPatchApproval(data);
+    showView('editor');
     if (!applyEditPreview(data, edits, newContent)) showChatPatchApproval(data);
   });
   return true;
@@ -4377,14 +4929,14 @@ function resolveUserQuestions(block)
 
 function applyEditPreview(data, edits, wholeNewContent)
 {
-  if (!editor) return false;
+  if (!editor || !openDoc) return false;
   var content = editor.getValue();
   var planned = [];
 
   if (wholeNewContent !== null && wholeNewContent !== undefined)
   {
     // writeFile: reduce the whole-file replacement to its changed region
-    var splice = computeSplice(content, wholeNewContent);
+    var splice = computeSplice(content, unixLineEnds(wholeNewContent));
     if (splice.deleteCount === 0 && splice.text.length === 0) return false;
     planned.push({ idx: splice.start, oldLen: splice.deleteCount, text: splice.text });
   }
@@ -4392,10 +4944,10 @@ function applyEditPreview(data, edits, wholeNewContent)
   {
     for (var i = 0; i < edits.length; i++)
     {
-      var oldText = edits[i].old_text;
+      var oldText = unixLineEnds(edits[i].old_text);
       var pos = content.indexOf(oldText);
       if (pos === -1 || content.indexOf(oldText, pos + 1) !== -1) return false;
-      planned.push({ idx: pos, oldLen: oldText.length, text: edits[i].new_text });
+      planned.push({ idx: pos, oldLen: oldText.length, text: unixLineEnds(edits[i].new_text) });
     }
     // Overlapping regions cannot be previewed reliably
     planned.sort(function(a, b) { return a.idx - b.idx; });
@@ -4403,25 +4955,27 @@ function applyEditPreview(data, edits, wholeNewContent)
       if (planned[i].idx < planned[i - 1].idx + planned[i - 1].oldLen) return false;
   }
 
-  editor.off('change', triggerAutoSave);
-  var marked = [];
-  // Apply from the last region backwards so earlier character indices stay valid
-  for (var i = planned.length - 1; i >= 0; i--)
+  // The preview shows old and new side by side in the text itself; text and undo history of before are put back when
+  // the user has decided, so the preview never becomes part of either
+  pendingEditReview = { data: data, original: content, history: editor.getHistory(), planned: planned };
+  quietly(function()
   {
-    var p = planned[i];
-    var from = editor.posFromIndex(p.idx);
-    var mid = editor.posFromIndex(p.idx + p.oldLen);
-    editor.replaceRange(p.text, mid, mid);
-    var end = editor.posFromIndex(p.idx + p.oldLen + p.text.length);
-    var entry = {};
-    if (p.oldLen > 0) entry.oldMark = editor.markText(from, mid, { className: 'diff-removed' });
-    if (p.text.length > 0) entry.newMark = editor.markText(mid, end, { className: 'diff-added' });
-    marked.push(entry);
-  }
+    editor.operation(function()
+    {
+      // Apply from the last region backwards so earlier character indices stay valid
+      for (var i = planned.length - 1; i >= 0; i--)
+      {
+        var p = planned[i];
+        var from = editor.posFromIndex(p.idx);
+        var mid = editor.posFromIndex(p.idx + p.oldLen);
+        editor.replaceRange(p.text, mid, mid);
+        var end = editor.posFromIndex(p.idx + p.oldLen + p.text.length);
+        if (p.oldLen > 0) editor.markText(from, mid, { className: 'diff-removed' });
+        if (p.text.length > 0) editor.markText(mid, end, { className: 'diff-added' });
+      }
+    });
+  });
   editor.setOption('readOnly', true);
-  editor.on('change', triggerAutoSave);
-
-  pendingEditReview = { edits: marked };
   showReviewBar(data);
   showView('editor');
   editor.scrollIntoView(editor.posFromIndex(planned[0].idx), 100);
@@ -4499,28 +5053,30 @@ function resolveEditReview(granted, skipResponse, reason)
   if (bar) bar.remove();
 
   editor.setOption('readOnly', false);
-  editor.off('change', triggerAutoSave);
-  // Markers track positions through each deletion, so multiple regions resolve safely in any order
-  for (var i = 0; i < r.edits.length; i++)
+  quietly(function()
   {
-    var e = r.edits[i];
-    var target = granted ? e.oldMark : e.newMark; // approve keeps new text, reject keeps old
-    var keep = granted ? e.newMark : e.oldMark;
-    if (target)
+    editor.operation(function()
     {
-      var range = target.find();
-      target.clear();
-      if (range) editor.replaceRange('', range.from, range.to);
-    }
-    if (keep) keep.clear();
-  }
-  editor.on('change', triggerAutoSave);
+      var scroll = editor.getScrollInfo();
+      editor.setValue(r.original);
+      editor.setHistory(r.history);
+      // An approved edit is one step: undo takes the whole of it back
+      if (granted) for (var i = r.planned.length - 1; i >= 0; i--)
+      {
+        var p = r.planned[i];
+        editor.replaceRange(p.text, editor.posFromIndex(p.idx), editor.posFromIndex(p.idx + p.oldLen), '+ai');
+      }
+      editor.setCursor(editor.posFromIndex(r.planned[0].idx), null, { scroll: false });
+      editor.scrollTo(null, scroll.top);
+    });
+  });
 
-  if (granted)
+  if (granted && openDoc)
   {
-    // Server writes this exact content via patchFile/writeFile; align the delta-save baseline
-    lastSavedContent = editor.getValue();
-    lastSavedFileUrl = currentFileUrl;
+    // The server writes exactly this text; its news of the new version follows (file_changed)
+    var written = storedChange(openDoc, editor.getValue());
+    openDoc.raw = written.raw;
+    openDoc.base = editor.getValue();
     setSaveStatus('saved');
   }
   if (!skipResponse)
@@ -5155,6 +5711,7 @@ function selectedLayer()
 // Called by read.jsp when the opened file is an image; the buffer holds its layer file, or nothing
 function openImageViewer()
 {
+  if (!isImageFile(currentFileUrl)) return; // the user has gone on to another file
   ensureImageViewer();
   const buffer = document.getElementById('file-content-buffer');
   const raw = buffer ? buffer.value : '';
@@ -5898,6 +6455,7 @@ let videoUrl = null;
 
 function openVideoViewer()
 {
+  if (!isVideoFile(currentFileUrl)) return; // the user has gone on to another file
   clearFilenameLoading();
   const player = document.getElementById('video-player');
   const info = document.getElementById('video-info');
@@ -5962,6 +6520,7 @@ let audioWaveFrame = null;
 
 function openAudioViewer()
 {
+  if (!isAudioFile(currentFileUrl)) return; // the user has gone on to another file
   clearFilenameLoading();
   const player = document.getElementById('audio-player');
   const info = document.getElementById('audio-info');
@@ -6238,6 +6797,7 @@ function disposeModel()
 
 function openModelViewer()
 {
+  if (!is3dFile(currentFileUrl)) return; // the user has gone on to another file
   clearFilenameLoading();
   showView('model');
   const info = document.getElementById('model-info');
@@ -6899,7 +7459,7 @@ const MD_TAG_ATTRS = { a: ['href'], img: ['src', 'alt', 'width', 'height'], vide
 
 let markdownRendered = null;     // the document and text on screen, so nothing is rendered twice
 let markdownRenderTimer = null;
-let editorDocUrl = null;         // the document the editor holds: the previous one until the new one has arrived
+let editorDocUrl = null;         // the document the editor holds, null until its text has arrived
 
 function markdownViewPreferred()
 {
@@ -7242,20 +7802,8 @@ function scrollMarkdownTo(fragment)
 
 function openMarkdownLink(path)
 {
-  if (!isSupportedFile(path))
-  {
-    showNotification('File type unsupported: ' + pathName(path));
-    return;
-  }
-  const open = function() { openFileInEditor(path); };
-  // A change still waiting for its autosave belongs to this document, not to the one being opened
-  if (saveTimeout)
-  {
-    clearTimeout(saveTimeout);
-    saveTimeout = null;
-    autoSave(open);
-  }
-  else open();
+  if (!isSupportedFile(path)) showNotification('File type unsupported: ' + pathName(path));
+  else openFile(path);
 }
 
 document.addEventListener('DOMContentLoaded', function()

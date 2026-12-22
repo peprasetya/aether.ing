@@ -155,6 +155,13 @@ public class RunManager
     return false;
   }
 
+  // Whether a run of the user has its project in this folder (the folder itself or one below it)
+  public static boolean worksIn(String issSubId, String folder)
+  {
+    for (AgentRun r : runs.values()) if (r.isActive() && Objects.equals(issSubId, r.issSubId) && r.workingDir != null && ing.aether.data.FileNews.within(r.workingDir, folder)) return true;
+    return false;
+  }
+
   // Live history list of a chat that a run is working on: switching to that chat must show the same list
   public static List<Map<String, Object>> liveHistory(String issSubId, String wd, String chatId)
   {

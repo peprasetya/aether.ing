@@ -153,6 +153,30 @@ public class BeanObject
     return admin instanceof Boolean?(boolean)admin:false;
   }
   
+  // Tells the users of one browser apart (their unsaved texts are kept there) without naming them
+  public String getUserKey()
+  {
+    String id = session == null ? null : (String) session.getAttribute(Aether.SessionAccountID);
+    if (id == null) return "";
+    try
+    {
+      byte[] hash = java.security.MessageDigest.getInstance("SHA-256").digest(id.getBytes(StandardCharsets.UTF_8));
+      StringBuilder hex = new StringBuilder();
+      for (int i = 0; i < 8; i++) hex.append(String.format("%02x", hash[i]));
+      return hex.toString();
+    }
+    catch (java.security.NoSuchAlgorithmException e)
+    {
+      return "";
+    }
+  }
+
+  // The names an address can start with
+  public List<String> getStorageNames()
+  {
+    return session == null ? new ArrayList<>() : new ArrayList<>(FileProviderRegistry.getProviderNames(session));
+  }
+
   public String getSessionId()
   {
     return session.getId();

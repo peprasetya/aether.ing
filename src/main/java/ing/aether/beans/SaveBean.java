@@ -1,15 +1,30 @@
 package ing.aether.beans;
 
-import java.util.Map;
 import ing.aether.CommandRegister;
-import ing.aether.SessionTracker;
+import ing.aether.data.FileNews;
 import ing.aether.data.FileProvider;
-import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
+import ing.aether.data.TextFile;
 
 @CommandRegister(value="save", accessType=1, createSession=true, preventCache=true, postOnly=true)
 public class SaveBean extends BeanObject
 {
+  // What became of a save, for sendDocument in scriptlib.js
+  public static final String OK = "ok";
+  // The changed part does not fit the text the server has: the whole text is wanted
+  public static final String RESYNC = "resync";
+  // The file holds a text that this browser has not seen
+  public static final String CONFLICT = "conflict";
+  public static final String GONE = "gone";
+  // The text holds a character the file's encoding does not have
+  public static final String ENCODING = "encoding";
+  public static final String FAILED = "failed";
+
+  private String result = FAILED;
+  private String version;
+  private String charset;
+  private String client;
+  private boolean force = false;
+  private String reason;
   private String content;
   private int patchStart = -1;
   private int patchDelete = -1;
@@ -41,6 +56,44 @@ public class SaveBean extends BeanObject
     try { baseHash = Long.parseLong(basehash); } catch (Exception e) {}
   }
 
+  // The version of the file the browser's text is based on
+  public void setVersion(String version)
+  {
+    this.version = version;
+  }
+
+  public void setCharset(String charset)
+  {
+    this.charset = charset;
+  }
+
+  // Which browser tab is saving: it needs no news about its own change
+  public void setClient(String client)
+  {
+    this.client = client;
+  }
+
+  // The user decided that this text counts, whatever is there now
+  public void setForce(String force)
+  {
+    this.force = "1".equals(force);
+  }
+
+  public String getResult()
+  {
+    return result;
+  }
+
+  public String getVersion()
+  {
+    return version;
+  }
+
+  public String getReason()
+  {
+    return reason;
+  }
+
   // FNV-1a 32-bit over UTF-16 code units; must stay identical to fnv1aHash() in scriptlib.js
   private static long fnv1a(String s)
   {
@@ -57,7 +110,7 @@ public class SaveBean extends BeanObject
   protected void processData()
   {
     boolean isPatch = patchStart >= 0 && patchDelete >= 0 && baseLen >= 0 && baseHash >= 0;
-    if (content == null && !isPatch) return;
+    if (content == null && baseLen < 0 && !force) return;
     FileProvider provider = path.getProvider();
     if (provider == null) return;
 
@@ -67,53 +120,85 @@ public class SaveBean extends BeanObject
     // Nor on a video or a 3D model: writing the editor's text over one would destroy it
     if (ing.aether.tools.ai.MediaWorker.isMediaPath(subPath))
     {
-      success = false;
-      message = "Not saved: videos, audio and 3D models are not text files";
+      reason = "Videos, audio and 3D models are not text files";
       return;
     }
     if (ing.aether.tools.ai.ImageWorker.isImagePath(subPath))
     {
-      success = false;
-      message = "Not saved: images are saved by the image viewer, not as text";
+      reason = "Images are saved by the image viewer, not as text";
       return;
     }
 
-    int receivedSize = content != null ? content.length() : 0;
-
-    String finalContent = content;
-    if (isPatch)
-    {
-      // Delta save: splice the change into the session buffer, which mirrors the client's baseline
-      String base = (String) session.getAttribute("bufferedContent");
-      String bufferedPath = (String) session.getAttribute("bufferedPath");
-      String currentPath = path.getLibrary() + "/" + subPath;
-      // Portal drops empty parameters, so a pure deletion arrives with no content
-      String inserted = content != null ? content : "";
-      if (base == null || !currentPath.equals(bufferedPath) || base.length() != baseLen
-          || patchStart + patchDelete > base.length() || fnv1a(base) != baseHash)
-      {
-        success = false;
-        message = "Save buffer out of sync, resending full content";
-        return;
-      }
-      finalContent = base.substring(0, patchStart) + inserted + base.substring(patchStart + patchDelete);
-    }
+    String fullPath = path.getLibrary() + "/" + subPath;
+    // Empty parameters are dropped on the way: a pure deletion, or an emptied file, arrives with no content
+    String sent = content != null ? content : "";
     try
     {
-      try (OutputStream os = provider.getOutputStream(subPath))
+      synchronized (TextFile.lock(provider, subPath))
       {
-        os.write(finalContent.getBytes(StandardCharsets.UTF_8));
+        String base = fullPath.equals(session.getAttribute("bufferedPath")) ? (String) session.getAttribute("bufferedContent") : null;
+        if (base != null && !isBase(base)) base = null;
+        if (version != null && !force)
+        {
+          String current = provider.getVersion(subPath);
+          if (current == null)
+          {
+            result = GONE;
+            return;
+          }
+          if (!version.equals(current))
+          {
+            // Touched since: only another text is a conflict
+            TextFile stored = TextFile.read(provider, subPath);
+            if (stored == null || !isBase(stored.text) && !(patchStart < 0 && stored.text.equals(sent)))
+            {
+              result = CONFLICT;
+              return;
+            }
+            base = stored.text;
+          }
+        }
+        String finalContent = sent;
+        if (isPatch)
+        {
+          // Another tab of this browser may have put its own file into the session meanwhile
+          if (base == null)
+          {
+            TextFile stored = provider.getVersion(subPath) == null ? null : TextFile.read(provider, subPath);
+            if (stored != null && isBase(stored.text)) base = stored.text;
+          }
+          if (base == null || patchStart + patchDelete > base.length())
+          {
+            result = RESYNC;
+            return;
+          }
+          finalContent = base.substring(0, patchStart) + sent + base.substring(patchStart + patchDelete);
+        }
+        byte[] stored = TextFile.write(provider, subPath, finalContent, charset);
+        session.setAttribute("bufferedContent", finalContent);
+        session.setAttribute("bufferedPath", fullPath);
+        version = provider.versionAfterWrite(subPath, stored);
+        result = OK;
+        success = true;
       }
-      session.setAttribute("bufferedContent", finalContent);
-      session.setAttribute("bufferedPath", path.getLibrary() + "/" + path.getSuffix());
-      success = true;
-      message = "Saved successfully";
+      FileNews.changed(session, fullPath, version, client);
+    }
+    catch (TextFile.EncodingException e)
+    {
+      result = ENCODING;
+      reason = e.getMessage();
     }
     catch (Exception e)
     {
-      success = false;
-      message = "Error saving file: " + e.getMessage();
+      result = FAILED;
+      reason = e.getMessage() == null ? e.toString() : e.getMessage();
       e.printStackTrace();
     }
+  }
+
+  // Whether this is the text the browser started from
+  private boolean isBase(String text)
+  {
+    return baseLen >= 0 && baseHash >= 0 && text.length() == baseLen && fnv1a(text) == baseHash;
   }
 }

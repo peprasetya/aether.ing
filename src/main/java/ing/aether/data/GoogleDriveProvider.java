@@ -208,7 +208,8 @@ public class GoogleDriveProvider implements FileProvider
       String id = resolveFileId(path);
       if (id == null) return false;
       String meta = drive.getMetadata(id);
-      return meta != null;
+      // A file in the trash still answers to its id
+      return meta != null && !Boolean.TRUE.equals(parseJson(meta).get("trashed"));
     } 
     catch (Exception e) 
     {
@@ -231,6 +232,51 @@ public class GoogleDriveProvider implements FileProvider
     return isDir;
   }
 
+  // A Drive call answers null when it failed: said out loud, or a file that was never stored would count as saved
+  private String done(String answer, String what) throws java.io.IOException
+  {
+    if (answer != null) return answer;
+    String why = drive.getProblem();
+    throw new java.io.IOException(what + (why == null ? "" : ". " + why));
+  }
+
+  // Asked fresh each time, never from metadataCache: the point is to notice what others did
+  @Override
+  public String getVersion(String path) throws Exception
+  {
+    if (path.isEmpty() || isVirtualRoot(path)) return null;
+    String tried = null;
+    while (true)
+    {
+      String fileId = resolveFileId(path);
+      if (fileId == null || fileId.equals(tried)) return null;
+      String answer = drive.getMetadata(fileId);
+      boolean missing = answer == null && (drive.getProblem() == null || drive.getProblem().startsWith("Google Drive answered 404"));
+      if (!missing) done(answer, "The file could not be looked up");
+      Map<String, Object> meta = missing ? null : parseJson(answer);
+      if (meta != null && !Boolean.TRUE.equals(meta.get("trashed")))
+      {
+        metadataCache.put(fileId, meta);
+        if ("application/vnd.google-apps.folder".equals(meta.get("mimeType"))) return null;
+        for (String field : new String[] { "md5Checksum", "headRevisionId", "modifiedTime" }) if (meta.get(field) != null) return String.valueOf(meta.get(field));
+        return "0";
+      }
+      // The remembered id is that of a file deleted meanwhile: another one may have taken its place
+      tried = fileId;
+      idCache.clear();
+      pathCache.clear();
+    }
+  }
+
+  // Drive names a file's content by its MD5, which saves asking for it
+  @Override
+  public String versionAfterWrite(String path, byte[] content) throws Exception
+  {
+    StringBuilder hex = new StringBuilder();
+    for (byte b : java.security.MessageDigest.getInstance("MD5").digest(content)) hex.append(String.format("%02x", b));
+    return hex.toString();
+  }
+
   @Override
   public void createFile(String path) throws Exception
   {
@@ -238,7 +284,7 @@ public class GoogleDriveProvider implements FileProvider
     String name = path.substring(lastSlash + 1);
     String parentPath = lastSlash <= 0 ? "" : path.substring(0, lastSlash);
     String parentId = assertIsFolder(parentPath);
-    drive.createFile(name, "text/plain", parentId);
+    done(drive.createFile(name, "text/plain", parentId), "The file could not be created");
     idCache.clear();
     pathCache.clear();
   }
@@ -250,7 +296,7 @@ public class GoogleDriveProvider implements FileProvider
     String name = path.substring(lastSlash + 1);
     String parentPath = lastSlash <= 0 ? "" : path.substring(0, lastSlash);
     String parentId = assertIsFolder(parentPath);
-    drive.mkdir(name, parentId);
+    done(drive.mkdir(name, parentId), "The folder could not be created");
     idCache.clear();
     pathCache.clear();
   }
@@ -299,7 +345,7 @@ public class GoogleDriveProvider implements FileProvider
             String name = path.substring(lastSlash + 1);
             String parentPath = lastSlash <= 0 ? "" : path.substring(0, lastSlash);
             String parentId = assertIsFolder(parentPath);
-            drive.createFileWithContent(name, mimeForNewFile(name), parentId, this.toByteArray());
+            done(drive.createFileWithContent(name, mimeForNewFile(name), parentId, this.toByteArray()), "The file could not be stored");
             idCache.clear();
             pathCache.clear();
           } 
@@ -312,12 +358,16 @@ public class GoogleDriveProvider implements FileProvider
               mimeType = (String)meta.get("mimeType");
             } 
             catch (Exception e) {}
-            drive.upload(resolved, this.toByteArray(), mimeType);
+            done(drive.upload(resolved, this.toByteArray(), mimeType), "The file could not be stored");
           }
         } 
+        catch (java.io.IOException e)
+        {
+          throw e;
+        }
         catch (Exception e) 
         {
-          throw new java.io.IOException(e);
+          throw new java.io.IOException(e.getMessage(), e);
         }
       }
     };
@@ -328,7 +378,7 @@ public class GoogleDriveProvider implements FileProvider
   {
     String fileId = resolveFileId(path);
     if (fileId == null) throw new java.io.FileNotFoundException("File not found: " + path);
-    drive.delete(fileId);
+    done(drive.trash(fileId), "The file could not be moved to Drive's trash");
     idCache.clear();
     pathCache.clear();
     metadataCache.clear();
@@ -339,7 +389,7 @@ public class GoogleDriveProvider implements FileProvider
   {
     String fileId = resolveFileId(path);
     if (fileId == null) throw new java.io.FileNotFoundException("File not found: " + path);
-    drive.rename(fileId, newName);
+    done(drive.rename(fileId, newName), "The file could not be renamed");
     idCache.clear();
     pathCache.clear();
     metadataCache.clear();
@@ -357,7 +407,7 @@ public class GoogleDriveProvider implements FileProvider
     String newParentId = resolveFileId(newParentPath);
     if (oldParentId == null) throw new java.io.FileNotFoundException("Source folder not found: " + oldParentPath);
     if (newParentId == null) throw new java.io.FileNotFoundException("Destination folder not found: " + newParentPath);
-    drive.move(fileId, oldParentId, newParentId);
+    done(drive.move(fileId, oldParentId, newParentId), "The file could not be moved");
     idCache.clear();
     pathCache.clear();
     metadataCache.clear();
@@ -373,7 +423,7 @@ public class GoogleDriveProvider implements FileProvider
     String parentPath = dest.lastIndexOf('/') == -1 ? "" : dest.substring(0, dest.lastIndexOf('/'));
     String parentId = resolveFileId(parentPath);
     if (parentId == null) throw new java.io.FileNotFoundException("Destination folder not found: " + parentPath);
-    drive.copy(fileId, newName, parentId);
+    done(drive.copy(fileId, newName, parentId), "The file could not be copied");
     idCache.clear();
     pathCache.clear();
     metadataCache.clear();
@@ -383,7 +433,7 @@ public class GoogleDriveProvider implements FileProvider
   @SuppressWarnings("unchecked")
   public List<FileItem> search(String query, String rootPath) throws Exception
   {
-    String q = "name contains '" + query + "' and trashed = false";
+    String q = "name contains '" + query.replace("\\", "\\\\").replace("'", "\\'") + "' and trashed = false";
     if (!rootPath.isEmpty() && !isVirtualRoot(rootPath))
     {
       String rootId = resolveFileId(rootPath);

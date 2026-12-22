@@ -1692,6 +1692,39 @@ dialog::backdrop {
   background-color: var(--diff-add) !important;
 }
 
+/* What the user has to know or decide about the open file (showDocBar) */
+.doc-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  border-left: 3px solid #d97706;
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  font-size: 0.85rem;
+}
+
+.doc-bar.hidden {
+  display: none;
+}
+
+.doc-bar-text {
+  flex: 1 1 220px;
+}
+
+#save-status.attention {
+  color: #b45309;
+  font-weight: 600;
+}
+
+@media (prefers-color-scheme: dark) {
+  #save-status.attention {
+    color: #fbbf24;
+  }
+}
+
 .edit-review-bar {
   position: absolute;
   top: 10px;
