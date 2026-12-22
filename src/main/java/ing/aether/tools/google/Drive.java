@@ -128,7 +128,7 @@ public class Drive
   public InputStream download(String fileId) throws Exception
   {
     String url = APIDrive + "files/" + fileId + "?alt=media&supportsAllDrives=true";
-    HttpURLConnection urlConn = (HttpURLConnection) new URL(url).openConnection();
+    HttpURLConnection urlConn = Token.open(url);
     urlConn.setRequestMethod("GET");
     String bearer = token.getAccessToken();
     if (bearer != null) urlConn.setRequestProperty("Authorization", "Bearer " + bearer);
@@ -138,7 +138,7 @@ public class Drive
   public InputStream download(String fileId, long offset, long length) throws Exception
   {
     String url = APIDrive + "files/" + fileId + "?alt=media&supportsAllDrives=true";
-    HttpURLConnection urlConn = (HttpURLConnection) new URL(url).openConnection();
+    HttpURLConnection urlConn = Token.open(url);
     urlConn.setRequestMethod("GET");
     String bearer = token.getAccessToken();
     if (bearer != null) urlConn.setRequestProperty("Authorization", "Bearer " + bearer);

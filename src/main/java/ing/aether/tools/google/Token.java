@@ -18,6 +18,10 @@ public class Token
   static final String ContentTypeJSON="application/json; charset=UTF-8";
   
   static final String APIOAuth="https://accounts.google.com/o/oauth2/";
+
+  // Every call ends, also when Google never answers: a save keeps its file locked (TextFile.lock) as long as it lasts
+  private static int connectMillis=15000;
+  private static int readMillis=60000;
   
   private String clientId;
   private String clientSecret;
@@ -104,6 +108,14 @@ System.out.println(result);
    */
 
   
+  static HttpURLConnection open(String url) throws IOException
+  {
+    HttpURLConnection conn=(HttpURLConnection) new URL(url).openConnection();
+    conn.setConnectTimeout(connectMillis);
+    conn.setReadTimeout(readMillis);
+    return conn;
+  }
+
   protected static String encode(String data)
   {
     try
@@ -152,7 +164,7 @@ System.out.println(result);
     HttpURLConnection urlConn = null;
     try
     {
-      urlConn=(HttpURLConnection) new URL(url).openConnection();
+      urlConn=open(url);
       urlConn.setRequestMethod("GET");
       String bearer=getAccessToken();
       if (bearer!=null)
@@ -191,7 +203,7 @@ System.out.println(result);
     HttpURLConnection urlConn = null;
     try
     {
-      urlConn=(HttpURLConnection) new URL(url).openConnection();
+      urlConn=open(url);
       urlConn.setRequestMethod("DELETE");
       String bearer=getAccessToken();
       if (bearer!=null)
@@ -229,7 +241,7 @@ System.out.println(result);
     HttpURLConnection urlConn = null;
     try
     {
-      urlConn=(HttpURLConnection) new URL(url).openConnection();
+      urlConn=open(url);
       urlConn.setRequestMethod("POST");
       urlConn.setRequestProperty("X-HTTP-Method-Override", "PATCH");
       urlConn.setRequestProperty( "Content-Type", contentType);
@@ -283,7 +295,7 @@ System.out.println(result);
     try
     {
       byte[] body=message.getBytes(StandardCharsets.UTF_8);
-      urlConn=(HttpURLConnection) new URL(url).openConnection();
+      urlConn=open(url);
       urlConn.setRequestMethod("POST");
       urlConn.setRequestProperty( "Content-Type", contentType);
       urlConn.setDoInput(true);

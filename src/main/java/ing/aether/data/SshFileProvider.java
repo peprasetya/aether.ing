@@ -37,6 +37,8 @@ public class SshFileProvider implements FileProvider
     this.rootPath = (rootPath == null || rootPath.trim().isEmpty()) ? "." : rootPath.trim();
   }
 
+  private static int aliveMillis = 15000;
+
   // One SSH session is kept and reused; each operation opens its own short-lived SFTP channel
   private synchronized Session session() throws Exception
   {
@@ -48,6 +50,10 @@ public class SshFileProvider implements FileProvider
     config.put("StrictHostKeyChecking", "no");
     config.put("PreferredAuthentications", "publickey");
     sshSession.setConfig(config);
+    // A connection that is dead without saying so ends after four of these: a call on it would wait for ever, and a
+    // save keeps its file locked (TextFile.lock) meanwhile
+    sshSession.setServerAliveInterval(aliveMillis);
+    sshSession.setServerAliveCountMax(3);
     sshSession.connect(15000);
     return sshSession;
   }

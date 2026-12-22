@@ -17,6 +17,7 @@ import ing.aether.data.GoogleDriveProvider;
 import ing.aether.data.TextFile;
 import ing.aether.tools.JSON;
 import ing.aether.tools.google.Drive;
+import ing.aether.tools.google.Token;
 import ing.aether.web.AjaxText;
 
 public class StorageTests
@@ -99,6 +100,30 @@ public class StorageTests
   private static boolean fails(java.util.concurrent.Callable<?> work)
   {
     try { work.call(); return false; } catch (Exception e) { return true; }
+  }
+
+  public static void aSilentGoogleIsAnErrorInTime() throws Exception
+  {
+    java.lang.reflect.Field limit = Token.class.getDeclaredField("readMillis");
+    limit.setAccessible(true);
+    int usual = limit.getInt(null);
+    java.io.PrintStream console = System.out;
+    // Takes every connection and never says a word
+    try (java.net.ServerSocket silent = new java.net.ServerSocket(0))
+    {
+      limit.setInt(null, 300);
+      System.setOut(new java.io.PrintStream(OutputStream.nullOutputStream())); // the failures are written there
+      Token token = new Token("id", "secret", null);
+      String url = "http://127.0.0.1:" + silent.getLocalPort() + "/files/x";
+      String[] answers = java.util.concurrent.CompletableFuture.supplyAsync(() -> new String[] { token.httpGet(url), token.httpPatch(url, "{}", "application/json"), token.httpPost(url, "{}", "application/json"), token.getProblem() }).get(5, java.util.concurrent.TimeUnit.SECONDS);
+      same(answers[0] + answers[1] + answers[2], "nullnullnull", "no answer");
+      same(answers[3], "Google Drive did not answer", "and it says why");
+    }
+    finally
+    {
+      System.setOut(console);
+      limit.setInt(null, usual);
+    }
   }
 
   public static void driveSaysWhenSomethingWasNotStored() throws Exception

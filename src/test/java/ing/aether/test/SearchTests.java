@@ -88,12 +88,93 @@ public class SearchTests
       check(!after.equals(before) && after.equals(p.getVersion("box/src/Server.java")), "it follows the content");
       same(p.getVersion("box/src/none"), null, "none for a file that is not there");
       same(p.getVersion("box/src"), null, "none for a folder");
+      deadLine(port, work);
     }
     finally
     {
       server.destroy();
       server.waitFor(5, TimeUnit.SECONDS);
     }
+  }
+
+  /** Passes everything on to a port of this computer until it is told to be silent: a line that is dead without saying so. */
+  static class Relay implements AutoCloseable
+  {
+    final java.net.ServerSocket entry = new java.net.ServerSocket(0);
+    volatile boolean silent = false;
+
+    Relay(int port) throws Exception
+    {
+      thread(() ->
+      {
+        while (true)
+        {
+          java.net.Socket a = entry.accept(), b = new java.net.Socket("127.0.0.1", port);
+          thread(() -> pass(a, b));
+          thread(() -> pass(b, a));
+        }
+      });
+    }
+
+    private Object pass(java.net.Socket from, java.net.Socket to) throws Exception
+    {
+      byte[] part = new byte[8192];
+      for (int n; (n = from.getInputStream().read(part)) >= 0; )
+      {
+        while (silent) Thread.sleep(20);
+        to.getOutputStream().write(part, 0, n);
+      }
+      to.close();
+      return null;
+    }
+
+    private static void thread(java.util.concurrent.Callable<?> work)
+    {
+      Thread t = new Thread(() -> { try { work.call(); } catch (Exception e) {} });
+      t.setDaemon(true);
+      t.start();
+    }
+
+    @Override public void close() throws Exception { entry.close(); }
+  }
+
+  // Calls on a dead line end as errors, never as "no such file", and the next one gets a new connection
+  private static void deadLine(int port, Path work) throws Exception
+  {
+    java.lang.reflect.Field alive = SshFileProvider.class.getDeclaredField("aliveMillis");
+    alive.setAccessible(true);
+    int usual = alive.getInt(null);
+    Path root = project();
+    Files.write(root.resolve("box/large.txt"), new byte[6 * 1024 * 1024]);
+    try (Relay relay = new Relay(port))
+    {
+      alive.setInt(null, 250);
+      SshFileProvider far = new SshFileProvider("u", "SSH far", "SSH far", "127.0.0.1", relay.entry.getLocalPort(), System.getProperty("user.name"), new String(Files.readAllBytes(work.resolve("user"))), new String(Files.readAllBytes(work.resolve("user.pub"))), root.toString());
+      check(far.getVersion("box/large.txt") != null, "the line works");
+      Thread.sleep(1500);
+      check(far.getVersion("box/large.txt") != null, "a quiet connection stays");
+      java.io.InputStream in = far.getInputStream("box/large.txt");
+      in.read(new byte[1000]);
+      relay.silent = true;
+      check(endsAsError(() -> in.readAllBytes().length), "in the middle of a file");
+      check(endsAsError(() -> far.getVersion("box/large.txt")), "at the next call");
+      relay.silent = false;
+      check(far.getVersion("box/large.txt") != null, "a new connection");
+    }
+    finally { alive.setInt(null, usual); }
+  }
+
+  private static boolean endsAsError(java.util.concurrent.Callable<?> work) throws Exception
+  {
+    java.util.concurrent.CompletableFuture<Object> end = new java.util.concurrent.CompletableFuture<>();
+    Relay.thread(() ->
+    {
+      try { end.complete("came back with " + work.call()); } catch (Exception e) { end.complete(e); }
+      return null;
+    });
+    // The connection itself may take its 15 seconds to give up
+    Object is = end.get(20, TimeUnit.SECONDS);
+    return is instanceof Exception;
   }
 
   public static void driveStaysBelowTheFolder() throws Exception

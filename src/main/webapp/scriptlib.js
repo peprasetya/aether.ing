@@ -1618,10 +1618,17 @@ function openFile(url, name, after)
 
 function loadDocument(url, turn, after)
 {
-  if (leftDocs[url])
+  const left = leftDocs[url];
+  if (left)
   {
     if (!leftWaiting[url]) leftWaiting[url] = [];
     leftWaiting[url].push(function() { if (turn === openTurn) loadDocument(url, turn, after); });
+    setTimeout(function()
+    {
+      if (leftDocs[url] !== left || turn !== openTurn) return;
+      left.givenUp = left.version || '-';
+      leftSettled(left);
+    }, leftWaitLimit);
     return;
   }
   fetchDocument(url, null, function(info)
@@ -1702,18 +1709,27 @@ function placeDocument(url, info)
 // settled: read too early it would show the text of before, and the draft would look like somebody else's
 let leftDocs = {};
 let leftWaiting = {};
+// A save that takes longer than this is not waited for: the file opens with the text of its draft
+let leftWaitLimit = 10000;
+
+function leftSettled(doc)
+{
+  if (leftDocs[doc.url] !== doc) return;
+  delete leftDocs[doc.url];
+  const waiting = leftWaiting[doc.url] || [];
+  delete leftWaiting[doc.url];
+  waiting.forEach(function(go) { go(); });
+}
 
 function storeLeft(doc, text, kept)
 {
-  leftDocs[doc.url] = doc;
-  const settled = function()
+  if (doc.givenUp)
   {
-    if (leftDocs[doc.url] !== doc) return;
-    delete leftDocs[doc.url];
-    const waiting = leftWaiting[doc.url] || [];
-    delete leftWaiting[doc.url];
-    waiting.forEach(function(go) { go(); });
-  };
+    // Opened again before this save ended. If it was stored after all, that is what the open text is based on now
+    if (openDoc && openDoc.url === doc.url && openDoc.version === doc.givenUp && doc.version !== doc.givenUp) baseOn(openDoc, { text: doc.raw, version: doc.version, charset: doc.charset });
+    return;
+  }
+  leftDocs[doc.url] = doc;
   if (doc.saving)
   {
     doc.waiters.push(function() { storeLeft(doc, text, kept); });
@@ -1722,15 +1738,22 @@ function storeLeft(doc, text, kept)
   if (text === doc.base)
   {
     dropDraft(doc.url);
-    return settled();
+    return leftSettled(doc);
   }
   const change = storedChange(doc, text);
   sendDocument(doc, change, false, function(answer)
   {
+    if (answer.result === 'ok')
+    {
+      doc.version = answer.version;
+      doc.raw = change.raw;
+      doc.base = text;
+    }
+    if (doc.givenUp) return storeLeft(doc, text, kept);
     if (answer.result === 'ok') dropDraft(doc.url);
     else if (!kept) showNotification('The last change to ' + pathName(doc.url) + ' could not be saved.', 15000);
     else if (answer.result !== 'login') setTimeout(storeDrafts, 5000);
-    settled();
+    leftSettled(doc);
   });
 }
 

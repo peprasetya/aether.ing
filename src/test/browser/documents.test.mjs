@@ -288,3 +288,30 @@ test('typing on while saves are slow, and switching files at once, loses nothing
   same(t.disk('one.txt'), should.one.replace(/\n/g, '\r\n'));
   same(t.disk('two.txt'), should.two);
 });
+
+test('a save that hangs holds its file back for a moment only', async (t) =>
+{
+  t.write('one.txt', 'one\n');
+  const p = await t.open('one.txt');
+  // Saves stay on their way until the test lets them go
+  await p.eval('leftWaitLimit=600;window.held=[];window.hold=true;(function(){var open=XMLHttpRequest.prototype.open,send=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(m,u){this.to=u;return open.apply(this,arguments)};XMLHttpRequest.prototype.send=function(b){var x=this;if(hold&&x.to.indexOf("/save/")===0)held.push(function(){send.call(x,b)});else send.call(x,b)}})()');
+  const typed = async (what) => { await p.eval('editor.replaceRange(' + JSON.stringify(what) + ',{line:0,ch:0})'); await p.eval('autoSave()'); };
+  await typed('first ');
+  await p.eval('openFile("Projects/box/README.md")');
+  await p.until('openDoc && openDoc.url.endsWith("README.md")');
+  await p.eval('openFile("Projects/box/one.txt")');
+  await sleep(200);
+  check(await p.eval('!openDoc'), 'not opened with the text of before');
+  await p.until('openDoc && openDoc.url.endsWith("one.txt")', 3000);
+  same(await p.eval(text), 'first one\n', 'its text is there');
+  await typed('second ');
+  await p.until('held.length === 2');
+  same(t.disk('one.txt'), 'one\n', 'nothing is stored so far');
+  await p.eval('hold=false;held[0]()');
+  await p.until('openDoc.base === "first one\\n"');
+  await p.eval('held[1]()');
+  await p.until(saved, 9000);
+  same(t.disk('one.txt'), 'second first one\n');
+  same(await p.eval(bar), '', 'and nobody was asked about it');
+  same(await p.eval('draftUrls().length'), 0);
+});
