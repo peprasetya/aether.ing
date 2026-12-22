@@ -23,7 +23,8 @@
 <% } else { %>
 <%-- The text as a script's string: XML would turn every CRLF into LF --%>
   <script id="loadScript">
-    documentArrived(<%=AjaxText.script(bean.getDocument())%>);
+    if (window.documentArrived) documentArrived(<%=AjaxText.script(bean.getDocument())%>);
+    else location.reload(); // a page opened before the update of December 2026: its editor would stay empty
   </script>
 <% } %>
 </ajax>

@@ -73,6 +73,13 @@ public class SaveBean extends BeanObject
     this.client = client;
   }
 
+  // A page opened before the update of December 2026 (its script does not name itself) knows no versions and no
+  // <result>. It may hold an old text, or none at all under the name of another file
+  public boolean isOldPage()
+  {
+    return client == null;
+  }
+
   // The user decided that this text counts, whatever is there now
   public void setForce(String force)
   {
@@ -111,6 +118,8 @@ public class SaveBean extends BeanObject
   {
     boolean isPatch = patchStart >= 0 && patchDelete >= 0 && baseLen >= 0 && baseHash >= 0;
     if (content == null && baseLen < 0 && !force) return;
+    // Only a change that fits the stored text is taken from it
+    if (isOldPage() && !isPatch) return;
     FileProvider provider = path.getProvider();
     if (provider == null) return;
 
@@ -137,7 +146,7 @@ public class SaveBean extends BeanObject
       synchronized (TextFile.lock(provider, subPath))
       {
         String base = fullPath.equals(session.getAttribute("bufferedPath")) ? (String) session.getAttribute("bufferedContent") : null;
-        if (base != null && !isBase(base)) base = null;
+        if (base != null && (!isBase(base) || isOldPage())) base = null;
         if (version != null && !force)
         {
           String current = provider.getVersion(subPath);

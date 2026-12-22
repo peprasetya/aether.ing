@@ -315,3 +315,22 @@ test('a save that hangs holds its file back for a moment only', async (t) =>
   same(await p.eval(bar), '', 'and nobody was asked about it');
   same(await p.eval('draftUrls().length'), 0);
 });
+
+test('a page from before the update cannot overwrite a file it has not read', async (t) =>
+{
+  t.write('one.txt', 'one\n');
+  t.write('two.txt', 'two\n');
+  const p = await t.open('one.txt');
+  // How its script saved: the changed part and, when that was refused, the whole text, without naming itself
+  const old = (file, body) => p.eval('fetch("/save/Projects/box/' + file + '?ajaxcall=1",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:' + JSON.stringify(body) + '}).then(r=>r.text())');
+  const part = (base, put) => p.eval('"patchstart=0&patchdelete=0&baselen=' + base.length + '&basehash="+fnv1aHash(' + JSON.stringify(base) + ')+"&content=' + put + '"');
+  check((await old('one.txt', await part('one\n', 'A'))).includes('<message>Saved successfully</message>'), 'a change that fits is stored');
+  same(t.disk('one.txt'), 'Aone\n');
+  check((await old('two.txt', await part('one\n', 'A'))).includes('reload this page'), 'one that does not fit is refused');
+  check((await old('two.txt', 'content=A')).includes('reload this page'), 'so is a whole text');
+  same(t.disk('two.txt'), 'two\n');
+  // It opens a file: its script does not know the answer
+  await p.eval('window.documentArrived=undefined;window.oldPage=true;history.replaceState(null,"","/tree/Projects/box/read/Projects/box/two.txt");makeRequest("read/Projects/box/two.txt",null,false)');
+  await p.until('!window.oldPage && typeof openDoc !== "undefined" && openDoc && openDoc.url.endsWith("two.txt")');
+  same(await p.eval(text), 'two\n', 'the page is a new one, with the file');
+});
