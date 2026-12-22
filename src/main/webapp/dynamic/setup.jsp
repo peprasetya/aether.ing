@@ -1,4 +1,4 @@
-<%@page pageEncoding="UTF-8" %><jsp:useBean id="bean" scope="request" class="ing.aether.beans.SetupBean" /><?xml version="1.0" ?>
+<%@page import="ing.aether.web.AjaxText" pageEncoding="UTF-8" %><jsp:useBean id="bean" scope="request" class="ing.aether.beans.SetupBean" /><?xml version="1.0" ?>
 <ajax>
 <replacehtml id="profile-menu-container">
       <div id="profile-dropdown" class="profile-dropdown">
@@ -32,8 +32,8 @@ String redirectUri = httpsUrl + "/authopenid";
     <ol class="steps-list">
       <li>Go to the <a href="https://console.cloud.google.com/apis/credentials" target="_blank">Google Cloud Console</a></li>
       <li>Create a new OAuth 2.0 Client ID or use an existing one</li>
-      <li>Set the Authorized JavaScript origins to:<br><code id="originUrl"><%=httpsUrl%></code> <button class="copy-btn" data-copy="<%=httpsUrl%>" title="Copy">📋</button></li>
-      <li>Set the Authorized redirect URIs to:<br><code id="redirectUri"><%=redirectUri%></code> <button class="copy-btn" data-copy="<%=redirectUri%>" title="Copy">📋</button></li>
+      <li>Set the Authorized JavaScript origins to:<br><code id="originUrl"><%=AjaxText.html(httpsUrl)%></code> <button class="copy-btn" data-copy="<%=AjaxText.html(httpsUrl)%>" title="Copy">📋</button></li>
+      <li>Set the Authorized redirect URIs to:<br><code id="redirectUri"><%=AjaxText.html(redirectUri)%></code> <button class="copy-btn" data-copy="<%=AjaxText.html(redirectUri)%>" title="Copy">📋</button></li>
       <li>Copy the Client ID and Client Secret below</li>
       <li>Enable Google Drive API: Go to <strong>APIs & Services</strong> > <strong>Library</strong>, search for "Google Drive API" and enable it</li>
       <li>In <strong>Data Access</strong>, add the scopes: <code>openid</code>, <code>email</code>, <code>profile</code> and <code>https://www.googleapis.com/auth/drive</code></li>
@@ -44,11 +44,11 @@ String redirectUri = httpsUrl + "/authopenid";
       <input type="hidden" name="ajaxcall" value="1" />
       <div class="form-field">
         <label for="clientid">Google Client ID:</label>
-        <input type="text" id="clientid" name="clientid" class="input-field" value="<%=bean.getClientid() != null ? bean.getClientid() : ""%>" />
+        <input type="text" id="clientid" name="clientid" class="input-field" value="<%=AjaxText.html(bean.getClientid() != null ? bean.getClientid() : "")%>" />
       </div>
       <div class="form-field">
         <label for="secret">Google Client Secret:</label>
-        <input type="text" id="secret" name="secret" class="input-field" value="<%=bean.getSecret() != null ? bean.getSecret() : ""%>" />
+        <input type="text" id="secret" name="secret" class="input-field" value="<%=AjaxText.html(bean.getSecret() != null ? bean.getSecret() : "")%>" />
       </div>
       <div class="form-field">
         <div>
@@ -69,7 +69,7 @@ String redirectUri = httpsUrl + "/authopenid";
       <p id="prerequisitesDescription">Before setup, configure HTTPS with a domain name.</p>
       <div class="info-box">
         <h4>Current Server</h4>
-        <p>URL: <strong><%=bean.getServerUrl()%></strong></p>
+        <p>URL: <strong><%=AjaxText.html(bean.getServerUrl())%></strong></p>
       </div>
       <div class="info-box">
         <h4>Setup Reverse Proxy</h4>
@@ -114,7 +114,7 @@ var isSecure = window.location.protocol === 'https:';
 var isIpOnly = <%=bean.isIpOnly()%>;
 var showPrereq = true;
 var isSetupComplete = <%=!bean.isShowSetup() || bean.getAccount() != null%>;
-var accountEmail = '<%=bean.getAccount() != null ? bean.getAccount().replace("'", "\\'") : ""%>';
+var accountEmail = <%=AjaxText.script(bean.getAccount() != null ? bean.getAccount() : "")%>;
 var title = document.getElementById('pageTitle');
 var desc = document.getElementById('setupDescription');
 var prerequisitesSection = document.getElementById('prerequisitesSection');
@@ -132,7 +132,7 @@ if (!isSecure && isIpOnly) {
     if (desc) desc.textContent = 'Before setup, configure HTTPS with a domain name.';
   }
   if (infoBoxTitle) infoBoxTitle.textContent = 'Current Server';
-  if (infoBoxText) infoBoxText.innerHTML = 'URL: <strong><%=bean.getServerUrl()%></strong>';
+  if (infoBoxText) infoBoxText.innerHTML = 'URL: <strong><%=AjaxText.html(bean.getServerUrl())%></strong>';
 } else if (isSecure) {
   showPrereq = false;
   if (title) title.textContent = 'Setup Required';
@@ -142,7 +142,7 @@ if (!isSecure && isIpOnly) {
   if (title) title.textContent = 'Prerequisites Required';
   if (desc) desc.textContent = 'Before setup, configure HTTPS with a domain name.';
   if (infoBoxTitle) infoBoxTitle.textContent = 'Current Server';
-  if (infoBoxText) infoBoxText.innerHTML = 'URL: <strong><%=bean.getServerUrl()%></strong>';
+  if (infoBoxText) infoBoxText.innerHTML = 'URL: <strong><%=AjaxText.html(bean.getServerUrl())%></strong>';
 }
 
 if (isSetupComplete) {

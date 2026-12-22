@@ -197,6 +197,13 @@ public class Dispatcher
     return true;
   }
 
+  // A file's name as the browser saves it. It is the user's text: in the plain form everything but simple characters
+  // is replaced, and the encoded form, which browsers prefer, carries it whole
+  static String attachment(String name)
+  {
+    return "attachment; filename=\""+name.replaceAll("[^A-Za-z0-9 ._()-]","_")+"\"; filename*=UTF-8''"+java.net.URLEncoder.encode(name,java.nio.charset.StandardCharsets.UTF_8).replace("+","%20");
+  }
+
   public static void handle(WebRequest request,WebResponse response,Renderer renderer)
   {
     request.setResponse(response);
@@ -331,7 +338,7 @@ public class Dispatcher
     } else if (!Aether.DEFAULT_TYPE.equals(bean.getContentType()))
     {
       if (bean.getContentDisposition()!=null)
-        response.setHeader("Content-Disposition","attachment; filename=\""+bean.getContentDisposition()+"\"");
+        response.setHeader("Content-Disposition",attachment(bean.getContentDisposition()));
       page="/content/"+command+".jsp";
       ignoreExcept=true;
     }

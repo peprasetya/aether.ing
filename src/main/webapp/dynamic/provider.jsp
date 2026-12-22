@@ -1,4 +1,4 @@
-<%@page import="ing.aether.beans.SettingBean" pageEncoding="UTF-8" %><jsp:useBean id="bean" scope="request" class="ing.aether.beans.SettingBean" /><?xml version="1.0" ?>
+<%@page import="ing.aether.web.AjaxText,ing.aether.beans.SettingBean" pageEncoding="UTF-8" %><jsp:useBean id="bean" scope="request" class="ing.aether.beans.SettingBean" /><?xml version="1.0" ?>
 <ajax>
 <replacehtml id="dialog-content">
 <div class="modal-header">
@@ -10,14 +10,14 @@
     <p>Connect external storage to the explorer. Providers are stored in <code>aether.ing.setting.json</code> in your Google Drive &mdash; the server keeps no copy of your settings.</p>
 
 <% if (bean.getMessage() != null) { %>
-    <div class="provider-msg <%=bean.isSuccess() ? "ok" : "error"%>"><%=bean.getMessage()%></div>
+    <div class="provider-msg <%=bean.isSuccess() ? "ok" : "error"%>"><%=AjaxText.html(bean.getMessage())%></div>
 <% } %>
 
 <% if (bean.getPublicKey() != null) { %>
     <div class="settings-section">
       <h3>Aether Public Key</h3>
       <p class="admin-note">Install this key on your servers (append to <code>~/.ssh/authorized_keys</code>). It is generated once and reused for every server you add.</p>
-      <textarea id="aether-pubkey" class="pubkey-box" readonly><%=bean.getPublicKey()%></textarea>
+      <textarea id="aether-pubkey" class="pubkey-box" readonly><%=AjaxText.html(bean.getPublicKey())%></textarea>
       <div class="pubkey-actions">
         <button type="button" class="button" onclick="copyPubkey()">Copy</button>
         <button type="button" class="button" onclick="downloadPubkey()">Download</button>
@@ -42,7 +42,7 @@
 <% if ("dropbox".equals(p.get("type"))) { %>
           <span><code>dropbox</code> <%=ing.aether.web.AjaxText.html(pname)%> &mdash; <%=ing.aether.web.AjaxText.html(p.get("account"))%><%=bean.isDropboxConnected(pname) ? "" : " &middot; <b>not connected: connect it again below under the same name</b>"%></span>
 <% } else { %>
-          <span><code><%=p.get("type")%></code> <%=pname%> &mdash; <%=p.get("user")%>@<%=p.get("host")%>:<%=p.get("port")%></span>
+          <span><code><%=AjaxText.html(p.get("type"))%></code> <%=AjaxText.html(pname)%> &mdash; <%=AjaxText.html(p.get("user"))%>@<%=AjaxText.html(p.get("host"))%>:<%=AjaxText.html(p.get("port"))%></span>
 <% } %>
           <button type="button" class="remove-btn" onclick="makeRequest('provider', 'action=removeProvider&value=<%=java.net.URLEncoder.encode(pname, "UTF-8")%>', false)">Remove</button>
         </li>

@@ -36,7 +36,7 @@ public class StorageTests
 
     String add(String name, String parent, String type, byte[] content)
     {
-      String id = "id" + ++next;
+      String id = String.format("id%022d", ++next); // as long as Drive's own
       Map<String, Object> f = new HashMap<>();
       f.put("id", id);
       f.put("name", name);
@@ -72,7 +72,7 @@ public class StorageTests
     {
       String parent = query.startsWith("'") ? query.substring(1, query.indexOf("' in parents")) : "";
       List<Object> out = new ArrayList<>();
-      for (Map<String, Object> f : files.values()) if (((Object[]) f.get("parents"))[0].equals(parent) && !Boolean.TRUE.equals(f.get("trashed"))) out.add(f);
+      for (Map<String, Object> f : files.values()) if ((parent.equals(((Object[]) f.get("parents"))[0]) || "root".equals(parent) && "rootid".equals(((Object[]) f.get("parents"))[0])) && !Boolean.TRUE.equals(f.get("trashed"))) out.add(f);
       return new JSON().toJSON(Map.of("files", out.toArray()));
     }
 
@@ -113,7 +113,7 @@ public class StorageTests
     check(fails(() -> { drive.rename("mydrive/a.txt", "b.txt"); return null; }), "a refused rename is an error");
     fake.refuse = false;
     write(drive, "mydrive/a.txt", "two");
-    same(new String(fake.contents.get("id1")), "two", "stored");
+    same(new String(fake.contents.values().iterator().next()), "two", "stored");
   }
 
   public static void driveDeletesIntoTheTrash() throws Exception

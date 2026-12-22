@@ -127,8 +127,9 @@ function checkExpansion(root) {
                            (openedFile.startsWith(normalizedUrl) || openedFile.startsWith(normalizedId)) &&
                            (openedFile.length > url.length || openedFile.length > itemId.length);
     
-    if ((isExplicitParent || isTargetParent || isOpenedParent) && el.classList.contains('collapsed')) {
-      console.log("DEBUG: Expanding item:", itemId, "isExplicitParent:", isExplicitParent, "isTargetParent:", isTargetParent);
+    // The project itself is shown open
+    const isProject = !el.classList.contains('file-item') && (url === workingDir || itemId === workingDir);
+    if ((isExplicitParent || isTargetParent || isOpenedParent || isProject) && el.classList.contains('collapsed')) {
       const content = el.nextElementSibling;
       if (content && (content.classList.contains('folder-content') || content.tagName == 'UL')) {
         const tempId = content.id || 'tree-' + Math.random().toString(36).substr(2, 9);
@@ -927,10 +928,474 @@ document.addEventListener('DOMContentLoaded', function()
   }).observe(menu, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
 });
 
-function searchFiles(query) {
-  if (!query) return makeRequest('menu', '', false);
-  makeRequest('search', 'q=' + encodeURIComponent(query), false);
+// ----- Searching: names or text, below the working directory or everywhere -----
+let searchTurn = 0;
+let searchDone = {};       // turn -> what to do with the answer
+
+function askSearch(query, mode, everywhere, done)
+{
+  const turn = String(++searchTurn);
+  searchDone[turn] = done;
+  makeRequest('search', 'q=' + encodeURIComponent(query) + '&mode=' + mode + '&turn=' + turn + (everywhere ? '&everywhere=1' : ''), false, function()
+  {
+    // The answer has been handed over by search.jsp; still here, it never came
+    if (searchDone[turn]) done({ q: query, mode: mode, hits: [], problems: ['the server did not answer'] });
+    delete searchDone[turn];
+  });
+  return turn;
 }
+
+function searchArrived(answer)
+{
+  const done = searchDone[answer.turn];
+  delete searchDone[answer.turn];
+  if (done) done(answer);
+}
+
+function searchMode()
+{
+  const text = document.getElementById('search-in-text');
+  return text && text.checked ? 'text' : 'name';
+}
+
+function searchFiles(query, everywhere)
+{
+  const box = document.getElementById('search-results');
+  if (!box) return;
+  if (!query.trim()) return closeSearch();
+  box.textContent = '';
+  box.classList.remove('hidden');
+  document.getElementById('menu').classList.add('hidden');
+  const wait = document.createElement('div');
+  wait.className = 'search-note';
+  wait.textContent = 'Searching…';
+  box.appendChild(wait);
+  const turn = askSearch(query, searchMode(), everywhere, function(answer) { if (String(searchTurn) === turn) showSearch(answer); });
+}
+
+function closeSearch()
+{
+  const box = document.getElementById('search-results');
+  const input = document.getElementById('file-search');
+  if (input) input.value = '';
+  if (box) box.classList.add('hidden');
+  document.getElementById('menu').classList.remove('hidden');
+}
+
+// What was found, with the query marked in it. Names and lines are text, never markup
+function markedText(text, query)
+{
+  const out = document.createElement('span');
+  const words = searchMode() === 'text' ? [query.trim()] : query.trim().split(/\s+/);
+  const pattern = new RegExp(words.filter(Boolean).map(function(w) { return w.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&'); }).join('|') || '$^', 'gi');
+  let at = 0;
+  text.replace(pattern, function(found, index)
+  {
+    if (!found) return found;
+    out.appendChild(document.createTextNode(text.substring(at, index)));
+    const mark = document.createElement('mark');
+    mark.textContent = found;
+    out.appendChild(mark);
+    at = index + found.length;
+    return found;
+  });
+  out.appendChild(document.createTextNode(text.substring(at)));
+  return out;
+}
+
+function showSearch(answer)
+{
+  const box = document.getElementById('search-results');
+  box.textContent = '';
+  const files = [];
+  answer.hits.forEach(function(h) { if (files.indexOf(h.path) < 0) files.push(h.path); });
+  const note = function(text, link, run)
+  {
+    const div = document.createElement('div');
+    div.className = 'search-note';
+    div.textContent = text;
+    if (link)
+    {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'link-btn';
+      b.textContent = link;
+      b.onclick = run;
+      div.appendChild(document.createTextNode(' '));
+      div.appendChild(b);
+    }
+    box.appendChild(div);
+  };
+  const count = answer.mode === 'text' ? answer.hits.length + (answer.partial ? '+' : '') + ' lines in ' + files.length + (files.length === 1 ? ' file' : ' files') : answer.hits.length + (answer.partial ? '+' : '') + ' found';
+  note((answer.hits.length ? count : 'Nothing found') + (answer.everywhere ? ' in all storages.' : ' in ' + pathName(answer.project || '') + '.'), answer.everywhere ? null : 'Search everywhere', function() { searchFiles(answer.q, true); });
+  (answer.problems || []).forEach(function(p) { note('⚠ ' + p); });
+  let last = null;
+  answer.hits.forEach(function(h)
+  {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'search-hit';
+    row.title = (h.folder ? h.folder + '/' : '') + h.name;
+    if (answer.mode === 'text')
+    {
+      if (last !== h.path)
+      {
+        const head = document.createElement('div');
+        head.className = 'search-file';
+        head.textContent = h.name;
+        const small = document.createElement('small');
+        small.textContent = ' ' + h.folder;
+        head.appendChild(small);
+        box.appendChild(head);
+        last = h.path;
+      }
+      const no = document.createElement('b');
+      no.textContent = h.line;
+      row.appendChild(no);
+      row.appendChild(markedText(h.text || '', answer.q));
+    }
+    else
+    {
+      row.appendChild(document.createTextNode(h.directory ? '📁 ' : '📄 '));
+      row.appendChild(markedText(h.name, answer.q));
+      const small = document.createElement('small');
+      small.textContent = ' ' + h.folder;
+      row.appendChild(small);
+    }
+    row.onclick = function() { openHit(h, answer); };
+    box.appendChild(row);
+  });
+}
+
+function openHit(h, answer)
+{
+  if (h.directory)
+  {
+    closeSearch();
+    revealFolder(h.path);
+    return;
+  }
+  if (!isSupportedFile(h.name))
+  {
+    showNotification('File type unsupported: ' + h.name);
+    return;
+  }
+  openFile(h.path, h.name, function(loaded)
+  {
+    if (!loaded || !h.line) return;
+    showView('editor');
+    goToLine(h.line, answer.q);
+  });
+}
+
+function goToLine(line, query)
+{
+  const text = editor.getLine(line - 1) || '';
+  const at = query ? text.toLowerCase().indexOf(query.trim().toLowerCase()) : -1;
+  if (at >= 0) editor.setSelection({ line: line - 1, ch: at }, { line: line - 1, ch: at + query.trim().length });
+  else editor.setCursor(line - 1, 0);
+  editor.scrollIntoView({ line: line - 1, ch: 0 }, 160);
+}
+
+// Opens the explorer down to a folder that a search found
+function revealFolder(path)
+{
+  window.expandTarget = path + '/x';
+  checkExpansion(document.getElementById('menu'));
+  const li = treeFolderLi(path);
+  if (li) li.scrollIntoView({ block: 'center' });
+}
+
+// ----- Quick open: Ctrl+P, a few letters, Enter -----
+const RECENT_KEY = 'aether.recent.';
+let quickHits = [];
+let quickAt = 0;
+let quickTimer = null;
+
+function recentFiles()
+{
+  try { return JSON.parse(localStorage.getItem(RECENT_KEY + window.aetherUser)) || []; } catch (e) { return []; }
+}
+
+function rememberFile(url)
+{
+  const list = [url].concat(recentFiles().filter(function(u) { return u !== url; })).slice(0, 30);
+  try { localStorage.setItem(RECENT_KEY + window.aetherUser, JSON.stringify(list)); } catch (e) {}
+}
+
+function openQuickOpen()
+{
+  const dialog = document.getElementById('quick-open');
+  const input = document.getElementById('quick-text');
+  if (!dialog || !input || dialog.open || document.body.classList.contains('logged-out')) return false;
+  input.value = '';
+  dialog.showModal();
+  input.focus();
+  quickSearch();
+  return true;
+}
+
+function quickSearch()
+{
+  const input = document.getElementById('quick-text');
+  const query = input.value.trim();
+  clearTimeout(quickTimer);
+  const recent = recentFiles().filter(function(u) { return u !== currentFileUrl && query.toLowerCase().split(/\s+/).every(function(w) { return u.toLowerCase().indexOf(w) >= 0; }); }).map(function(u)
+  {
+    const dir = pathDir(u);
+    return { path: u, name: pathName(u), folder: window.workingDir && (dir + '/').indexOf(window.workingDir + '/') === 0 ? dir.substring(window.workingDir.length + 1) : dir, recent: true };
+  });
+  showQuick(recent.slice(0, query ? 5 : 12), query ? 'Searching…' : recent.length ? '' : 'Type a part of the name.');
+  if (!query) return;
+  quickTimer = setTimeout(function()
+  {
+    askSearch(query, 'name', false, function(answer)
+    {
+      if (input.value.trim() !== answer.q) return;
+      const known = recent.slice(0, 5).map(function(h) { return h.path; });
+      showQuick(recent.slice(0, 5).concat(answer.hits.filter(function(h) { return !h.directory && known.indexOf(h.path) < 0; })), answer.hits.length ? '' : 'Nothing found.');
+    });
+  }, 180);
+}
+
+function showQuick(hits, note)
+{
+  const list = document.getElementById('quick-list');
+  quickHits = hits;
+  quickAt = 0;
+  list.textContent = '';
+  hits.forEach(function(h, i)
+  {
+    const row = document.createElement('div');
+    row.className = 'quick-row' + (i === 0 ? ' active' : '');
+    row.setAttribute('role', 'option');
+    row.appendChild(document.createTextNode((h.recent ? '🕘 ' : '📄 ') + h.name));
+    const small = document.createElement('small');
+    small.textContent = h.folder;
+    row.appendChild(small);
+    row.onclick = function() { pickQuick(i); };
+    list.appendChild(row);
+  });
+  document.getElementById('quick-note').textContent = note;
+}
+
+function pickQuick(i)
+{
+  const h = quickHits[i];
+  if (!h) return;
+  document.getElementById('quick-open').close();
+  openHit(h, { q: '' });
+}
+
+document.addEventListener('DOMContentLoaded', function()
+{
+  const input = document.getElementById('quick-text');
+  if (!input) return;
+  input.addEventListener('input', quickSearch);
+  input.addEventListener('keydown', function(e)
+  {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp')
+    {
+      if (!quickHits.length) return;
+      quickAt = (quickAt + (e.key === 'ArrowDown' ? 1 : quickHits.length - 1)) % quickHits.length;
+      document.querySelectorAll('#quick-list .quick-row').forEach(function(row, i)
+      {
+        row.classList.toggle('active', i === quickAt);
+        if (i === quickAt) row.scrollIntoView({ block: 'nearest' });
+      });
+    }
+    else if (e.key === 'Enter') pickQuick(quickAt);
+    else return;
+    e.preventDefault();
+  });
+});
+
+// ----- Files from and to this device -----
+let uploadTarget = null;
+
+// folder: where the chosen files go; without it the working directory
+function chooseUpload(folder)
+{
+  uploadTarget = folder || window.workingDir;
+  if (!uploadTarget)
+  {
+    showNotification('Open a project folder first: double-click it in the explorer.');
+    return;
+  }
+  const input = document.getElementById('upload-files');
+  input.value = '';
+  input.click();
+}
+
+// files: [{ file, name }], the name with the folders it lies in. One after the other, each with its progress
+function uploadFiles(folder, files)
+{
+  if (!files.length) return;
+  const label = files.length === 1 ? files[0].name : files.length + ' files';
+  let text = 'Uploading ' + label + '…';
+  treeBusyOps.push(text);
+  updateTreeBusy();
+  const say = function(next)
+  {
+    treeBusyOps[treeBusyOps.indexOf(text)] = next;
+    text = next;
+    updateTreeBusy();
+  };
+  const existing = [], failed = [];
+  let done = 0, i = 0;
+  const finish = function()
+  {
+    treeBusyOps.splice(treeBusyOps.indexOf(text), 1);
+    updateTreeBusy();
+    treeOpDone([folder], true);
+    if (done) showNotification('Uploaded ' + (done === 1 ? '1 file' : done + ' files') + ' to ' + treeFolderName(folder) + '.');
+    if (failed.length) showNotification('Not uploaded: ' + failed.join('; '), 12000);
+    if (existing.length) showConfirm((existing.length === 1 ? '"' + existing[0].name + '" is' : existing.length + ' files are') + ' there already (' + existing.slice(0, 5).map(function(f) { return f.name; }).join(', ') + (existing.length > 5 ? ', …' : '') + '). Replace?', function()
+    {
+      uploadFiles(folder, existing.map(function(f) { return { file: f.file, name: f.name, replace: true }; }));
+    }, 'Replace');
+  };
+  const next = function()
+  {
+    if (i >= files.length) return finish();
+    const f = files[i++];
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/upload/' + encodePath(folder) + '?ajaxcall=1&name=' + encodeURIComponent(f.name) + (f.replace ? '&replace=1' : ''), true);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.upload.onprogress = function(e) { if (e.lengthComputable) say('Uploading ' + (files.length > 1 ? i + ' of ' + files.length + ': ' : '') + f.name + ' ' + Math.round(e.loaded / e.total * 100) + '%'); };
+    xhr.onloadend = function()
+    {
+      const part = function(name)
+      {
+        const el = xhr.status === 200 && xhr.responseXML ? xhr.responseXML.getElementsByTagName(name)[0] : null;
+        return el ? el.textContent.trim() : '';
+      };
+      if (part('result') === 'ok') done++;
+      else if (part('result') === 'exists') existing.push(f);
+      else failed.push(f.name + ' (' + (part('reason') || (xhr.status === 413 ? 'too large for the server in between' : 'the server did not take it')) + ')');
+      next();
+    };
+    xhr.send(f.file);
+  };
+  next();
+}
+
+function downloadPath(path)
+{
+  const a = document.createElement('a');
+  a.href = '/download/' + encodePath(path);
+  a.download = '';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
+// Several files come as one zip
+function downloadTicked()
+{
+  const paths = tickedPaths();
+  if (!paths.length) return;
+  if (paths.length === 1) return downloadPath(paths[0]);
+  const form = document.createElement('form');
+  form.method = 'post';
+  form.action = '/download';
+  const input = document.createElement('input');
+  input.type = 'hidden';
+  input.name = 'paths';
+  input.value = JSON.stringify(paths);
+  form.appendChild(input);
+  document.body.appendChild(form);
+  form.submit();
+  form.remove();
+}
+
+// Files and folders dropped onto the explorer: into the folder under the pointer, else into the working directory
+function droppedFiles(items, done)
+{
+  const out = [];
+  let open = 0;
+  const end = function() { if (--open === 0) done(out); };
+  const walk = function(entry, base)
+  {
+    open++;
+    if (entry.isFile) entry.file(function(file) { out.push({ file: file, name: base + entry.name }); end(); }, end);
+    else
+    {
+      const reader = entry.createReader();
+      const more = function()
+      {
+        reader.readEntries(function(list)
+        {
+          if (!list.length) return end();
+          list.forEach(function(e) { if (e.name.charAt(0) !== '.') walk(e, base + entry.name + '/'); });
+          more();
+        }, end);
+      };
+      more();
+    }
+  };
+  open++;
+  Array.from(items).forEach(function(item)
+  {
+    const entry = item.webkitGetAsEntry ? item.webkitGetAsEntry() : null;
+    if (entry) walk(entry, '');
+  });
+  end();
+}
+
+document.addEventListener('DOMContentLoaded', function()
+{
+  const picker = document.getElementById('upload-files');
+  const pane = document.getElementById('pane-files');
+  if (!picker || !pane) return;
+  picker.addEventListener('change', function()
+  {
+    if (picker.files.length) uploadFiles(uploadTarget, Array.from(picker.files).map(function(f) { return { file: f, name: f.name }; }));
+  });
+  let over = null;
+  const mark = function(li)
+  {
+    if (over === li) return;
+    if (over) over.classList.remove('drop-target');
+    over = li;
+    if (over) over.classList.add('drop-target');
+  };
+  const folderAt = function(target)
+  {
+    let li = target.closest ? target.closest('#menu li') : null;
+    if (li && li.dataset.type == 3) li = li.parentElement ? li.parentElement.previousElementSibling : null;
+    return li && li.dataset.type == 2 ? li : window.workingDir ? treeFolderLi(window.workingDir) : null;
+  };
+  pane.addEventListener('dragover', function(e)
+  {
+    if (!e.dataTransfer || Array.from(e.dataTransfer.types).indexOf('Files') < 0) return;
+    e.preventDefault();
+    mark(folderAt(e.target));
+    pane.classList.add('dropping');
+  });
+  pane.addEventListener('dragleave', function(e)
+  {
+    if (pane.contains(e.relatedTarget)) return;
+    mark(null);
+    pane.classList.remove('dropping');
+  });
+  pane.addEventListener('drop', function(e)
+  {
+    if (!e.dataTransfer || !e.dataTransfer.items) return;
+    e.preventDefault();
+    const li = folderAt(e.target);
+    const folder = li ? treeFolderKey(li) : window.workingDir;
+    mark(null);
+    pane.classList.remove('dropping');
+    if (!folder) showNotification('Open a project folder first: double-click it in the explorer.');
+    else droppedFiles(e.dataTransfer.items, function(files) { uploadFiles(folder, files); });
+  });
+  // A file dropped beside the explorer would otherwise replace the page
+  ['dragover', 'drop'].forEach(function(type)
+  {
+    window.addEventListener(type, function(e) { if (!e.defaultPrevented && e.dataTransfer && Array.from(e.dataTransfer.types).indexOf('Files') >= 0) e.preventDefault(); });
+  });
+});
 
 function copyPubkey()
 {
@@ -957,7 +1422,7 @@ function downloadPubkey()
 }
 
 let lastClickTime = 0;
-let clickTimer = null;
+let lastClickRow = null;
 
 // ===== The open text document =====
 // The text in the editor belongs to exactly one file, openDoc, and that is null until the file's text has arrived:
@@ -1139,6 +1604,7 @@ function openFile(url, name, after)
   setSaveStatus('');
   setFileName(name || pathName(url), true);
   updateActionButtons();
+  rememberFile(url);
   document.querySelectorAll('.file-item.opened').forEach(function(item) { item.classList.remove('opened'); });
   treeRowsOf([url]).forEach(function(item) { item.classList.add('opened'); });
   showView(viewForFile(url));
@@ -1187,9 +1653,10 @@ function placeDocument(url, info)
   {
     const again = { label: 'Try again', main: true, run: function() { openFile(url, name); } };
     const close = { label: 'Close', run: closeDocument };
+    const fetch = { label: 'Download', main: true, run: function() { downloadPath(url); } };
     if (info.state === 'gone') showDocBar('There is no "' + name + '" here any more. It may have been renamed, moved or deleted.', [close]);
-    else if (info.state === 'binary') showDocBar('"' + name + '" is not a text file.', [close]);
-    else if (info.state === 'large') showDocBar('"' + name + '" is ' + Math.round(info.size / 1048576) + ' MB: too large for the editor.', [close]);
+    else if (info.state === 'binary') showDocBar('"' + name + '" is not a text file.', [fetch, close]);
+    else if (info.state === 'large') showDocBar('"' + name + '" is ' + Math.round(info.size / 1048576) + ' MB: too large for the editor.', [fetch, close]);
     else showDocBar('"' + name + '" could not be opened' + (info.reason ? ': ' + info.reason : ', the server did not answer.'), [again, close]);
     return;
   }
@@ -1761,6 +2228,15 @@ function createNewFolder() {
   showNewItemDialog('folder');
 }
 
+// A name without an extension becomes a Markdown document, unless it is one that files have by tradition. A dot at the
+// end keeps any name as it is
+function newFileName(name)
+{
+  if (name.length > 1 && name.charAt(name.length - 1) === '.') return name.substring(0, name.length - 1);
+  if (name.indexOf('.') >= 0 || /^(dockerfile|makefile|jenkinsfile|gemfile|rakefile|procfile|vagrantfile|caddyfile|license|licence|copying|notice|authors|contributors|codeowners|cname|readme|changelog|version)$/i.test(name)) return name;
+  return name + '.md';
+}
+
 // parent: the folder to create in (from a folder's ⋮ menu); without it, beside the open file or in the working directory
 function showNewItemDialog(type, parent) {
   const dialog = document.getElementById('new-item-dialog');
@@ -1772,16 +2248,26 @@ function showNewItemDialog(type, parent) {
   title.textContent = type === 'file' ? 'New File' : 'New Folder';
   if (submit) submit.textContent = 'Create';
   input.value = '';
+  const hint = document.getElementById('new-item-hint');
+  const tell = function()
+  {
+    const typed = input.value.trim();
+    hint.textContent = type === 'file' && typed && newFileName(typed) !== typed ? 'Will be created as ' + newFileName(typed) : '';
+  };
+  input.addEventListener('input', tell);
+  tell();
   dialog.showModal();
   setTimeout(() => input.focus(), 10);
 
   const onClose = () => {
     dialog.removeEventListener('close', onClose);
+    input.removeEventListener('input', tell);
+    hint.textContent = '';
     if (dialog.returnValue === 'create') {
       let name = input.value.trim();
       if (!name) return;
       
-      if (type === 'file' && !name.includes('.')) name += '.md';
+      if (type === 'file') name = newFileName(name);
 
       let parentUrl = window.workingDir;
       if (parent) parentUrl = parent;
@@ -1878,6 +2364,16 @@ function showItemMenu(event, kebabEl) {
     menu.appendChild(setWd);
   }
 
+  const entry = function(text, run)
+  {
+    const div = document.createElement('div');
+    div.className = 'dropdown-item';
+    div.textContent = text;
+    div.onclick = function() { closeItemMenu(); run(); };
+    menu.appendChild(div);
+  };
+  if (li.dataset.type == 2) entry('New File', function() { showNewItemDialog('file', treeFolderKey(li)); });
+
   if (li.dataset.type == 2) {
     const newFolder = document.createElement('div');
     newFolder.className = 'dropdown-item';
@@ -1891,7 +2387,9 @@ function showItemMenu(event, kebabEl) {
       paste.onclick = function() { closeItemMenu(); pasteMovedItem(treeFolderKey(li)); };
       menu.appendChild(paste);
     }
+    entry('Upload Here', function() { chooseUpload(treeFolderKey(li)); });
   }
+  entry(li.dataset.type == 2 ? 'Download (zip)' : 'Download', function() { downloadPath(li.dataset.type == 2 ? treeFolderKey(li) : itemPath); });
 
   if (imgUrl && currentFileUrl === imgUrl && li.dataset.type == 3 && isImageFile(itemName) && itemPath !== imgUrl) {
     const addLayer = document.createElement('div');
@@ -2084,42 +2582,29 @@ function treeItemClick(event) {
   const now = Date.now();
   
   if (type == 1 || type == 2) { // Volume or Directory
-    if (now - lastClickTime < 400) { // Double click detected
-      if (clickTimer) {
-        clearTimeout(clickTimer);
-        clickTimer = null;
-      }
+    if (now - lastClickTime < 400 && lastClickRow === el) { // Double click detected
       // Prevent default double-tap behavior (like zoom) and word selection
       if (event.preventDefault) event.preventDefault();
       if (window.getSelection) window.getSelection().removeAllRanges();
-
+      lastClickTime = 0;
       // Providers (type 1) are storage roots, not projects: only a directory can be the working directory
       if (type == 2) selectWorkingDirectory(el);
-      lastClickTime = 0;
       return;
     }
-    
+
+    // The first click opens or closes at once; the second of a double click opens it again (selectWorkingDirectory)
     lastClickTime = now;
-    clickTimer = setTimeout(() => {
-      // Single click action: toggle expansion
-      const content = el.nextElementSibling;
-      const itemId = el.dataset.id || url; // Use unique ID for the request
-      if (content && (content.classList.contains('folder-content') || content.tagName == 'UL')) {
-        if (el.classList.contains('collapsed')) {
-          const tempId = content.id || 'tree-' + Math.random().toString(36).substr(2, 9);
-          content.id = tempId;
-          el.classList.add('loading');
-          makeRequest('tree/' + encodePath(itemId), 'targetId=' + tempId, false);
-        }
-        toggleFolder(el);
-      }
-      clickTimer = null;
-    }, 400);
-    
+    lastClickRow = el;
+    const content = el.nextElementSibling;
+    if (content && (content.classList.contains('folder-content') || content.tagName == 'UL')) {
+      if (el.classList.contains('collapsed')) reloadTreeFolder(el);
+      else toggleFolder(el);
+    }
+
   } else if (type == 3) { // File
-    const name = el.getAttribute('title') || '';
+    const name = el.getAttribute('title') || pathName(url);
     if (!isSupportedFile(name)) {
-      showNotification("File type unsupported: " + name);
+      showConfirm('"' + name + '" cannot be shown here. Download it?', function() { downloadPath(url); }, 'Download', 'Not a text file');
       return;
     }
 
@@ -2749,7 +3234,20 @@ document.addEventListener('keydown', function(e)
   const ctrl = (e.ctrlKey || e.metaKey) && !e.altKey;
   const key = e.key.toLowerCase();
   let done = false;
-  if (ctrl && !e.shiftKey && key === 's')
+  if (ctrl && !e.shiftKey && key === 'p') done = openQuickOpen();
+  else if (ctrl && e.shiftKey && key === 'f')
+  {
+    const search = document.getElementById('file-search');
+    if (search)
+    {
+      document.getElementById('search-in-text').checked = true;
+      showPane('files');
+      search.focus();
+      search.select();
+      done = true;
+    }
+  }
+  else if (ctrl && !e.shiftKey && key === 's')
   {
     if (openDoc) autoSave();
     else flushImageSave();
@@ -5843,7 +6341,7 @@ function renderMonitor(data)
       html += '<div class="hw-graph">';
       Object.keys(data.gpu.usage).forEach(key => {
         const u = data.gpu.usage[key];
-        html += '<div class="hw-bar gpu-bar" style="height:' + u + '%" title="' + key + '"></div>';
+        html += '<div class="hw-bar gpu-bar" style="height:' + Number(u) + '%" title="' + escapeHtml(key) + '"></div>';
       });
       html += '</div>';
     }

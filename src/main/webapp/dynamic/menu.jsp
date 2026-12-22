@@ -11,7 +11,7 @@
 <replacehtml id="agent-select-container">
   <select id="agent-select" class="agent-select" onchange="onAgentChange()" data-agents='<%=agentsJson%>'>
     <% for (Map<String, Object> agent : bean.getAgentList()) { %>
-      <option value="<%= agent.get("id") %>"><%= agent.get("name") %></option>
+      <option value="<%=AjaxText.html(agent.get("id"))%>"><%=AjaxText.html(agent.get("name"))%></option>
     <% } %>
   </select>
 </replacehtml>
@@ -23,7 +23,7 @@
       int sepIdx = model.indexOf("::");
       String label = sepIdx > 0 ? "[" + model.substring(0, sepIdx) + "] " + model.substring(sepIdx + 2) : model;
     %>
-      <option value="<%= model %>"><%= label %></option>
+      <option value="<%=AjaxText.html(model)%>"><%=AjaxText.html(label)%></option>
     <% } %>
   </select>
   <select id="image-model-select" class="model-select hidden" title="Image model">
@@ -31,7 +31,7 @@
       int sepIdx = model.indexOf("::");
       String label = sepIdx > 0 ? "🖼️ [" + model.substring(0, sepIdx) + "] " + model.substring(sepIdx + 2) : "🖼️ " + model;
     %>
-      <option value="<%= model %>"><%= label %></option>
+      <option value="<%=AjaxText.html(model)%>"><%=AjaxText.html(label)%></option>
     <% } %>
   </select>
   <%-- Video and 3D models, shown by onAgentChange for agents that declare "video" / "model3d" --%>
@@ -40,7 +40,7 @@
       int sepIdx = model.indexOf("::");
       String label = sepIdx > 0 ? "🎬 [" + model.substring(0, sepIdx) + "] " + model.substring(sepIdx + 2) : "🎬 " + model;
     %>
-      <option value="<%= model %>"><%= label %></option>
+      <option value="<%=AjaxText.html(model)%>"><%=AjaxText.html(label)%></option>
     <% } %>
   </select>
   <select id="model3d-model-select" class="model-select hidden" title="3D model" onchange="renderMediaParams('model3d')">
@@ -48,7 +48,7 @@
       int sepIdx = model.indexOf("::");
       String label = sepIdx > 0 ? "🧊 [" + model.substring(0, sepIdx) + "] " + model.substring(sepIdx + 2) : "🧊 " + model;
     %>
-      <option value="<%= model %>"><%= label %></option>
+      <option value="<%=AjaxText.html(model)%>"><%=AjaxText.html(label)%></option>
     <% } %>
   </select>
   <%-- Speech models, shown by onAgentChange for agents that declare "audio"; the voices follow the chosen model --%>
@@ -57,7 +57,7 @@
       int sepIdx = model.indexOf("::");
       String label = sepIdx > 0 ? "🔊 [" + model.substring(0, sepIdx) + "] " + model.substring(sepIdx + 2) : "🔊 " + model;
     %>
-      <option value="<%= model %>"><%= label %></option>
+      <option value="<%=AjaxText.html(model)%>"><%=AjaxText.html(label)%></option>
     <% } %>
   </select>
   <select id="thinking-mode" class="thinking-select">

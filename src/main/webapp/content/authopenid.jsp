@@ -8,7 +8,7 @@
 // is telling the app tab. Never let one failing channel stop the others.
 try
 {
-  if (window.opener && !window.opener.closed) window.opener.postMessage('checkLogin', '<%=bean.getReferrer().replace("'","%27")%>');
+  if (window.opener && !window.opener.closed) window.opener.postMessage('checkLogin', <%=ing.aether.web.AjaxText.script(bean.getReferrer())%>);
 }catch (e) {}
 try
 {

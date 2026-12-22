@@ -122,6 +122,35 @@ public class SshFileProvider implements FileProvider
     finally { ch.disconnect(); }
   }
 
+  // What a command prints, from the start up to maxBytes, without its error output; null when the server ran nothing
+  public String output(String cwdSuffix, String command, int timeoutSeconds, int maxBytes) throws Exception
+  {
+    ChannelExec ch = (ChannelExec) session().openChannel("exec");
+    try
+    {
+      ch.setCommand("cd '" + remote(cwdSuffix).replace("'", "'\\''") + "' && " + command);
+      ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+      InputStream in = ch.getInputStream();
+      ch.connect(10000);
+      long deadline = System.currentTimeMillis() + timeoutSeconds * 1000L;
+      byte[] buf = new byte[16384];
+      while (System.currentTimeMillis() < deadline && stdout.size() < maxBytes)
+      {
+        while (in.available() > 0 && stdout.size() < maxBytes)
+        {
+          int n = in.read(buf, 0, buf.length);
+          if (n < 0) break;
+          stdout.write(buf, 0, n);
+        }
+        if (ch.isClosed() && in.available() == 0) break;
+        Thread.sleep(20);
+      }
+      if (stdout.size() == 0 && ch.isClosed() && ch.getExitStatus() != 0) return null;
+      return new String(stdout.toByteArray(), StandardCharsets.UTF_8);
+    }
+    finally { ch.disconnect(); }
+  }
+
   // Head + tail capping so huge outputs cannot flood the model context
   private static String capOutput(String s, int maxBytes)
   {

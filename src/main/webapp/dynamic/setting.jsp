@@ -1,4 +1,4 @@
-<%@page import="ing.aether.beans.SettingBean" pageEncoding="UTF-8" %><jsp:useBean id="bean" scope="request" class="ing.aether.beans.SettingBean" /><?xml version="1.0" ?>
+<%@page import="ing.aether.web.AjaxText,ing.aether.beans.SettingBean" pageEncoding="UTF-8" %><jsp:useBean id="bean" scope="request" class="ing.aether.beans.SettingBean" /><?xml version="1.0" ?>
 <ajax>
 <replacehtml id="dialog-content">
 <div class="modal-header">
@@ -10,7 +10,7 @@
     <p>Configure global application parameters and user access.</p>
 
 <% if (bean.getMessage() != null) { %>
-    <div class="provider-msg <%=bean.isSuccess() ? "ok" : "error"%>"><%=bean.getMessage()%></div>
+    <div class="provider-msg <%=bean.isSuccess() ? "ok" : "error"%>"><%=AjaxText.html(bean.getMessage())%></div>
 <% } %>
 <% if (bean.isAdmin()) { %>
     <div class="settings-section">
@@ -24,7 +24,7 @@
     boolean llmHasKey = llmKeyObj != null && !llmKeyObj.toString().isEmpty();
 %>
         <li>
-          <span><strong><%=llmName%></strong> &mdash; <%=llm.get("Url")%><%=llmHasKey ? " (key set)" : ""%></span>
+          <span><strong><%=AjaxText.html(llmName)%></strong> &mdash; <%=AjaxText.html(llm.get("Url"))%><%=llmHasKey ? " (key set)" : ""%></span>
           <button type="button" class="remove-btn" onclick="makeRequest('setting', 'action=removeLlmProvider&value=<%=java.net.URLEncoder.encode(llmName, "UTF-8")%>', false)">Remove</button>
         </li>
 <%
@@ -54,12 +54,12 @@
     int imSep = im.indexOf("::");
     String imLabel = imSep > 0 ? "[" + im.substring(0, imSep) + "] " + im.substring(imSep + 2) : im;
 %>
-            <option value="<%=im%>" <%=im.equals(bean.getInternalmodel())?"selected":""%>><%=imLabel%></option>
+            <option value="<%=AjaxText.html(im)%>" <%=im.equals(bean.getInternalmodel())?"selected":""%>><%=AjaxText.html(imLabel)%></option>
 <%
   }
   if (!bean.getAllModels().contains(bean.getInternalmodel())) {
 %>
-            <option value="<%=bean.getInternalmodel()%>" selected><%=bean.getInternalmodel()%> (unavailable!)</option>
+            <option value="<%=AjaxText.html(bean.getInternalmodel())%>" selected><%=AjaxText.html(bean.getInternalmodel())%> (unavailable!)</option>
 <%
   }
 %>
@@ -74,7 +74,7 @@
         </div>
         <div class="form-field">
           <label for="searchkey">Search API Key:</label>
-          <input type="text" id="searchkey" name="searchkey" class="input-field" value="<%=bean.getSearchkey()%>" placeholder="API key of the selected search provider" />
+          <input type="text" id="searchkey" name="searchkey" class="input-field" value="<%=AjaxText.html(bean.getSearchkey())%>" placeholder="API key of the selected search provider" />
         </div>
         <div class="form-field">
           <button type="submit" class="button btn-primary">Save AI Config</button>
@@ -110,7 +110,7 @@
   for (String admin : admins) {
 %>
         <li>
-          <span><%=admin%></span>
+          <span><%=AjaxText.html(admin)%></span>
           <button type="button" class="remove-btn" onclick="makeRequest('setting', 'action=removeAdmin&value=<%=java.net.URLEncoder.encode(admin, "UTF-8")%>', false)">Remove</button>
         </li>
 <%
@@ -133,7 +133,7 @@
   for (String user : allowed) {
 %>
         <li>
-          <span><%=user%></span>
+          <span><%=AjaxText.html(user)%></span>
           <button type="button" class="remove-btn" onclick="makeRequest('setting', 'action=removeAllowed&value=<%=java.net.URLEncoder.encode(user, "UTF-8")%>', false)">Remove</button>
         </li>
 <%
@@ -157,7 +157,7 @@
   for (String filter : filters) {
 %>
         <li>
-          <code><%=filter%></code>
+          <code><%=AjaxText.html(filter)%></code>
           <button type="button" class="remove-btn" onclick="makeRequest('setting', 'action=removeFilter&value=<%=java.net.URLEncoder.encode(filter, "UTF-8")%>', false)">Remove</button>
         </li>
 <%

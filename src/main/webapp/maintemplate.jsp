@@ -80,6 +80,10 @@
         <button class="explorer-action-btn" onclick="createNewFolder()" title="New Folder" id="new-folder-btn" disabled>
           <svg viewBox="0 0 24 24"><path d="M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L4 18c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 12H6V6h3.17l2 2H20v10z"/></svg>
         </button>
+        <button class="explorer-action-btn" onclick="chooseUpload()" title="Upload files (or drop them here)" id="upload-btn">
+          <svg viewBox="0 0 24 24"><path d="M9 16h6v-6h4l-7-7-7 7h4v6zm-4 2h14v2H5v-2z"/></svg>
+        </button>
+        <input type="file" id="upload-files" class="hidden" multiple aria-label="Files to upload">
         <button class="explorer-action-btn" onclick="showDialog('provider','')" title="Add Storage Provider" id="add-provider-btn">
           <svg viewBox="0 0 24 24"><path d="M20 13H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1v-6c0-.55-.45-1-1-1zM7 19c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zM20 3H4c-.55 0-1 .45-1 1v6c0 .55.45 1 1 1h16c.55 0 1-.45 1-1V4c0-.55-.45-1-1-1zM7 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z"/></svg>
         </button>
@@ -95,7 +99,8 @@
       </div>
     </div>
     <div class="search-container">
-      <input type="text" id="file-search" placeholder="Search files..." class="search-input" onkeydown="if(event.key==='Enter') searchFiles(this.value)">
+      <input type="search" id="file-search" placeholder="Search files..." aria-label="Search files" class="search-input" title="Enter searches. Ctrl+P opens a file by a few letters of its name" onkeydown="if(event.key==='Enter')searchFiles(this.value);else if(event.key==='Escape')closeSearch()" oninput="if(!this.value)closeSearch()">
+      <label class="find-option search-option" title="Search what is written in the files, not their names"><input type="checkbox" id="search-in-text" onchange="var q=document.getElementById('file-search').value;if(q)searchFiles(q)"> in text</label>
     </div>
     <div id="move-chip" class="selection-preview hidden">
       <div class="selection-header">
@@ -112,9 +117,11 @@
     <div id="tick-bar" class="tick-bar hidden">
       <span id="tick-count" class="tick-count"></span>
       <button type="button" class="p-btn" onclick="moveTickedFiles()" title="Then tap Paste in the header (working directory) or Paste here in a folder's ⋮ menu">Move</button>
+      <button type="button" class="p-btn" onclick="downloadTicked()">Download</button>
       <button type="button" class="p-btn" onclick="deleteTickedFiles()">Delete</button>
       <button type="button" class="p-btn" onclick="untickAll()" title="Untick all">✕</button>
     </div>
+    <div id="search-results" class="search-results hidden"></div>
     <nav id="menu" class="file-list"></nav>
   </div>
 
@@ -435,13 +442,20 @@
   <form method="dialog">
     <h3 id="dialog-title">New File</h3>
     <div class="dialog-body">
-      <input type="text" id="new-item-name" placeholder="Name..." class="dialog-input">
+      <input type="text" id="new-item-name" placeholder="Name..." class="dialog-input" aria-label="Name">
+      <div id="new-item-hint" class="admin-note" role="status"></div>
     </div>
     <div class="buttonContainer">
       <button type="submit" value="cancel" class="cancel-btn">Cancel</button>
       <button type="submit" value="create" id="new-item-submit">Create</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="quick-open" class="quick-open" onclick="if(event.target===this)this.close()">
+  <input type="text" id="quick-text" class="dialog-input" placeholder="Open a file: a few letters of its name or folder" aria-label="Open a file" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <div id="quick-list" class="quick-list" role="listbox"></div>
+  <div id="quick-note" class="admin-note" role="status"></div>
 </dialog>
 
 <dialog id="confirm-dialog">

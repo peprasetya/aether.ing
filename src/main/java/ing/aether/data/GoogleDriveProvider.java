@@ -430,31 +430,70 @@ public class GoogleDriveProvider implements FileProvider
   }
 
   @Override
-  @SuppressWarnings("unchecked")
   public List<FileItem> search(String query, String rootPath) throws Exception
   {
-    String q = "name contains '" + query.replace("\\", "\\\\").replace("'", "\\'") + "' and trashed = false";
-    if (!rootPath.isEmpty() && !isVirtualRoot(rootPath))
-    {
-      String rootId = resolveFileId(rootPath);
-      if (rootId == null) throw new java.io.FileNotFoundException("Folder not found: " + rootPath);
-      q += " and '" + rootId + "' in parents";
-    }
+    return search("name contains", query, rootPath, MAX_FOUND);
+  }
 
-    String listJson = drive.list(q, null);
-    Map<String, Object> res = parseJson(listJson);
-    Object[] files = (Object[]) res.get("files");
+  // Files whose text holds the words, by Google's index (a file saved a moment ago may be missing in it)
+  public List<FileItem> searchText(String query, String rootPath) throws Exception
+  {
+    List<FileItem> files = search("fullText contains", "\"" + query.replace("\"", " ") + "\"", rootPath, MAX_READ);
+    // Google's own documents have no text file behind them
+    files.removeIf(f -> f.getType() == FileItem.TYPEDIRECTORY || String.valueOf(f.getMimeType()).startsWith("application/vnd.google-apps") || f.getSize() > TextFile.MAX_BYTES);
+    return files;
+  }
+
+  private static final int MAX_FOUND = 200;
+  private static final int MAX_READ = 60;
+  private static final int MAX_DEPTH = 30;
+
+  // Drive searches all of itself: what does not lie below the folder is dropped, by going up from each file. Folders
+  // are asked for once per search. The path is the one the explorer uses, "<id of the folder>/<name>"
+  @SuppressWarnings("unchecked")
+  private List<FileItem> search(String how, String query, String rootPath, int limit) throws Exception
+  {
+    String rootId = rootPath == null || rootPath.isEmpty() || isVirtualRoot(rootPath) ? null : resolveFileId(rootPath);
+    if (rootId == null && rootPath != null && !rootPath.isEmpty() && !isVirtualRoot(rootPath)) throw new java.io.FileNotFoundException("Folder not found: " + rootPath);
+    String q = how + " '" + query.replace("\\", "\\\\").replace("'", "\\'") + "' and trashed = false";
+    Object[] files = (Object[]) parseJson(drive.list(q, null)).get("files");
     List<FileItem> items = new ArrayList<>();
+    Map<String, String> folders = new HashMap<>();
     if (files != null) for (Object f : files)
     {
+      if (items.size() >= limit) break;
       Map<String, Object> fileMap = (Map<String, Object>) f;
-      String name = (String) fileMap.get("name");
+      Object[] parents = (Object[]) fileMap.get("parents");
+      String parent = parents == null || parents.length == 0 ? null : String.valueOf(parents[0]);
+      String folder = parent == null ? (rootId == null ? "" : null) : folderBelow(parent, rootId, folders, 0);
+      if (folder == null) continue;
       String id = (String) fileMap.get("id");
-      String fullPath = rootPath + "/" + name;
+      boolean top = parent != null && parent.equals(getMyDriveRootId());
+      FileItem item = toFileItem(fileMap, parent == null ? ROOT_SHARED_WITH_ME + "/" + fileMap.get("name") : (top ? ROOT_MYDRIVE : parent) + "/" + fileMap.get("name"));
       metadataCache.put(id, fileMap);
-      items.add(toFileItem(fileMap, fullPath));
+      item.setAttribute("folder", folder);
+      items.add(item);
     }
     return items;
+  }
+
+  // Where a folder lies below the root, by names ("" is the root itself); null when it does not. No root: all of Drive
+  private String folderBelow(String id, String rootId, Map<String, String> known, int depth) throws Exception
+  {
+    if (id.equals(rootId)) return "";
+    if (known.containsKey(id)) return known.get(id);
+    String answer = null;
+    if (id.equals(getMyDriveRootId())) answer = rootId == null || "root".equals(rootId) ? "" : null;
+    else if (depth < MAX_DEPTH)
+    {
+      String json = drive.getMetadata(id);
+      Map<String, Object> meta = json == null ? null : parseJson(json);
+      Object[] parents = meta == null ? null : (Object[]) meta.get("parents");
+      String above = parents == null || parents.length == 0 ? (rootId == null ? "" : null) : folderBelow(String.valueOf(parents[0]), rootId, known, depth + 1);
+      if (above != null && meta != null) answer = (above.isEmpty() ? "" : above + "/") + meta.get("name");
+    }
+    known.put(id, answer);
+    return answer;
   }
 
   @Override
