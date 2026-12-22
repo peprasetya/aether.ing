@@ -203,18 +203,20 @@ public class GoogleDriveProvider implements FileProvider
   public boolean exists(String path) throws Exception 
   {
     if (path.isEmpty() || isVirtualRoot(path)) return true;
-    try
-    {
-      String id = resolveFileId(path);
-      if (id == null) return false;
-      String meta = drive.getMetadata(id);
-      // A file in the trash still answers to its id
-      return meta != null && !Boolean.TRUE.equals(parseJson(meta).get("trashed"));
-    } 
-    catch (Exception e) 
-    {
-      return false;
-    }
+    String id = resolveFileId(path);
+    if (id == null) return false;
+    String meta = drive.getMetadata(id);
+    if (meta == null && notThere()) return false;
+    // A call that failed is an error, not a "no": that had an empty file written over one that was there.
+    // A file in the trash still answers to its id
+    return !Boolean.TRUE.equals(parseJson(done(meta, "The file could not be looked up")).get("trashed"));
+  }
+
+  // Whether the call of this thread that just gave no answer means that there is no such file; if not, it failed
+  private boolean notThere()
+  {
+    String why = drive.getProblem();
+    return why != null && why.startsWith("Google Drive answered 404");
   }
 
   @Override
@@ -225,8 +227,8 @@ public class GoogleDriveProvider implements FileProvider
     String fileId = resolveFileId(path);
     if (fileId == null) return false;
     String metaJson = drive.getMetadata(fileId);
-    if (metaJson == null) return false;
-    Map<String, Object> meta = parseJson(metaJson);
+    if (metaJson == null && notThere()) return false;
+    Map<String, Object> meta = parseJson(done(metaJson, "The file could not be looked up"));
     String mimeType = (String)meta.get("mimeType");
     boolean isDir = "application/vnd.google-apps.folder".equals(mimeType);
     return isDir;
@@ -251,7 +253,7 @@ public class GoogleDriveProvider implements FileProvider
       String fileId = resolveFileId(path);
       if (fileId == null || fileId.equals(tried)) return null;
       String answer = drive.getMetadata(fileId);
-      boolean missing = answer == null && (drive.getProblem() == null || drive.getProblem().startsWith("Google Drive answered 404"));
+      boolean missing = answer == null && notThere();
       if (!missing) done(answer, "The file could not be looked up");
       Map<String, Object> meta = missing ? null : parseJson(answer);
       if (meta != null && !Boolean.TRUE.equals(meta.get("trashed")))
@@ -296,6 +298,7 @@ public class GoogleDriveProvider implements FileProvider
     String name = path.substring(lastSlash + 1);
     String parentPath = lastSlash <= 0 ? "" : path.substring(0, lastSlash);
     String parentId = assertIsFolder(parentPath);
+    if (parentId == null) throw new java.io.FileNotFoundException("The folder could not be read: " + parentPath);
     done(drive.mkdir(name, parentId), "The folder could not be created");
     idCache.clear();
     pathCache.clear();
@@ -345,6 +348,8 @@ public class GoogleDriveProvider implements FileProvider
             String name = path.substring(lastSlash + 1);
             String parentPath = lastSlash <= 0 ? "" : path.substring(0, lastSlash);
             String parentId = assertIsFolder(parentPath);
+            // Without a folder Drive would put it into the topmost one
+            if (parentId == null) throw new java.io.FileNotFoundException("The folder could not be read: " + parentPath);
             done(drive.createFileWithContent(name, mimeForNewFile(name), parentId, this.toByteArray()), "The file could not be stored");
             idCache.clear();
             pathCache.clear();
@@ -798,7 +803,9 @@ public class GoogleDriveProvider implements FileProvider
         : "'" + parentId + "' in parents and trashed = false";
 
     String listJson = drive.list(listQuery, null);
-    Map<String, Object> res = parseJson(listJson);
+    // Nothing lies in a folder that is gone
+    if (listJson == null && notThere()) return idLike ? segment : null;
+    Map<String, Object> res = parseJson(done(listJson, "The folder could not be read"));
     Object[] files = (Object[]) res.get("files");
     if (files == null) files = new Object[0];
 

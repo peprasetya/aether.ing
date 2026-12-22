@@ -1633,8 +1633,9 @@ function loadDocument(url, turn, after)
   }
   fetchDocument(url, null, function(info)
   {
-    // Pictures, clips and models: read.jsp has started their viewer
-    if (turn !== openTurn || isViewerFile(url)) return;
+    // Pictures, clips and models: read.jsp has started their viewer, unless their storage did not answer
+    if (turn !== openTurn || (isViewerFile(url) && info.state !== 'failed')) return;
+    if (isViewerFile(url)) showView('editor');
     placeDocument(url, info);
     if (typeof after === 'function') after(!!openDoc);
   });

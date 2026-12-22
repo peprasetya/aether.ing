@@ -28,6 +28,10 @@ public class StorageTests
     final Map<String, Map<String, Object>> files = new LinkedHashMap<>();
     final Map<String, byte[]> contents = new HashMap<>();
     boolean refuse = false;
+    // So many of the next calls get no answer
+    int silent = 0;
+    // What it says about its files ends in the middle, as when a connection breaks
+    boolean cut = false;
     int next = 0;
 
     FakeDrive()
@@ -67,27 +71,52 @@ public class StorageTests
       catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }
 
+    private boolean fails()
+    {
+      problem = silent > 0 ? "Google Drive did not answer" : null;
+      if (silent > 0) silent--;
+      return problem != null;
+    }
+
+    private String answer(Object value)
+    {
+      String text = new JSON().toJSON(value);
+      return cut ? text.substring(0, text.length() / 2) : text;
+    }
+
+    long count(String name) { return files.values().stream().filter(f -> name.equals(f.get("name"))).count(); }
+
+    private String problem;
+
+    @Override public String getProblem() { return problem; }
+
     @Override public String listDrives(String token) { return "{\"drives\":[]}"; }
 
     @Override public String list(String query, String token)
     {
+      if (fails()) return null;
+      if (query.startsWith("name = '")) return answer(Map.of("files", files.values().stream().filter(f -> query.startsWith("name = '" + f.get("name") + "'")).toArray()));
       String parent = query.startsWith("'") ? query.substring(1, query.indexOf("' in parents")) : "";
       List<Object> out = new ArrayList<>();
       for (Map<String, Object> f : files.values()) if ((parent.equals(((Object[]) f.get("parents"))[0]) || "root".equals(parent) && "rootid".equals(((Object[]) f.get("parents"))[0])) && !Boolean.TRUE.equals(f.get("trashed"))) out.add(f);
-      return new JSON().toJSON(Map.of("files", out.toArray()));
+      return answer(Map.of("files", out.toArray()));
     }
 
     @Override public String getMetadata(String id)
     {
+      if (fails()) return null;
       if ("root".equals(id)) return "{\"id\":\"rootid\",\"mimeType\":\"application/vnd.google-apps.folder\"}";
-      return files.containsKey(id) ? new JSON().toJSON(files.get(id)) : null;
+      if (!files.containsKey(id)) problem = "Google Drive answered 404 (File not found: " + id + ".)";
+      return files.containsKey(id) ? answer(files.get(id)) : null;
     }
 
-    @Override public InputStream download(String id) { return new ByteArrayInputStream(contents.get(id)); }
-    @Override public String createFile(String name, String type, String parent) { return refuse ? null : new JSON().toJSON(files.get(add(name, parent, type, new byte[0]))); }
-    @Override public String trash(String id) { if (refuse) return null; files.get(id).put("trashed", Boolean.TRUE); return "{}"; }
+    @Override public InputStream download(String id) throws java.io.IOException { if (fails()) throw new java.io.IOException("timed out"); return new ByteArrayInputStream(contents.get(id)); }
+    @Override public String createFile(String name, String type, String parent) { return refuse || fails() ? null : new JSON().toJSON(files.get(add(name, parent, type, new byte[0]))); }
+    @Override public String createFileWithContent(String name, String type, String parent, byte[] content) { return refuse || fails() ? null : new JSON().toJSON(files.get(add(name, parent == null ? "rootid" : parent, type, content))); }
+    @Override public String mkdir(String name, String parent) { return refuse || fails() ? null : new JSON().toJSON(files.get(add(name, parent == null ? "rootid" : parent, FOLDER, new byte[0]))); }
+    @Override public String trash(String id) { if (refuse || fails()) return null; files.get(id).put("trashed", Boolean.TRUE); return "{}"; }
     @Override public String rename(String id, String name) { if (refuse) return null; files.get(id).put("name", name); return "{}"; }
-    @Override public String upload(String id, byte[] content, String type) { if (refuse) return null; put(id, content); return "{}"; }
+    @Override public String upload(String id, byte[] content, String type) { if (refuse || fails()) return null; put(id, content); return "{}"; }
   }
 
   private static final String FOLDER = "application/vnd.google-apps.folder";
@@ -124,6 +153,93 @@ public class StorageTests
       System.setOut(console);
       limit.setInt(null, usual);
     }
+  }
+
+  // A Google that is silent for a while and then back, or whose answers are cut off: chats and settings are not begun anew
+  public static void silenceIsNotTakenForAnEmptyDrive() throws Exception
+  {
+    String chats = "{\"chatSessions\":[\"all of them\"]}", settings = "{\"providers\":[],\"mine\":true}";
+    java.lang.reflect.Method write = ing.aether.tools.ai.AgentWorker.class.getDeclaredMethod("atomicConfigWrite", ing.aether.web.WebSession.class, String.class, java.util.function.BiConsumer.class);
+    write.setAccessible(true);
+    int stored = 0;
+    java.io.PrintStream console = System.out;
+    System.setOut(new java.io.PrintStream(OutputStream.nullOutputStream()));
+    try
+    {
+      for (int round = 0; round <= 16; round++)
+      {
+        // The last round is the one with the cut off answers
+        int silent = round < 16 ? round : 0;
+        String trouble = round < 16 ? silent + " calls without an answer" : "answers cut off";
+        String user = "unit|silent" + round, key = "Google Drive s" + round + "@example.org", project = key + "/mydrive/box";
+        FakeDrive fake = new FakeDrive();
+        String box = fake.add("box", "rootid", FOLDER, new byte[0]);
+        String config = fake.add("aether.ing.json", box, "application/json", chats.getBytes());
+        fake.add("aether.ing.setting.json", "rootid", "application/json", settings.getBytes());
+        ing.aether.tools.ai.run.RunSession session = new ing.aether.tools.ai.run.RunSession("silent" + round, null);
+        session.setAttribute(ing.aether.Aether.SessionAccountID, user);
+        session.setAttribute(ing.aether.Aether.SessionEmail, "s@example.org");
+        session.setAttribute("workingDirectory", project);
+        ing.aether.SessionTracker.setSessionData(session, new HashMap<>());
+        ing.aether.SessionTracker.registerProvider(user, key, new GoogleDriveProvider("s@example.org", key, fake, key));
+        fake.cut = round == 16;
+
+        fake.silent = silent;
+        ing.aether.data.UserSettings.ensureLoaded(user, "s@example.org");
+        same(fake.count("aether.ing.setting.json"), 1L, "one settings file, " + trouble);
+        fake.silent = silent;
+        ing.aether.tools.ai.AITools.ensureProjectFiles(session, project);
+        same(new String(fake.contents.get(config)), chats, "the project file after the project was opened, " + trouble);
+        fake.silent = silent;
+        java.util.function.BiConsumer<ing.aether.web.WebSession, Map<String, Object>> add = (s, c) -> c.put("title", "new");
+        try
+        {
+          write.invoke(null, session, project + "/aether.ing.json", add);
+          stored++;
+        }
+        catch (java.lang.reflect.InvocationTargetException e) {}
+        check(new String(fake.contents.get(config)).contains("all of them"), "the chats after one was stored, " + trouble);
+        same(fake.count("aether.ing.json"), 1L, "one project file, " + trouble);
+      }
+    }
+    finally { System.setOut(console); }
+    check(stored > 0, "without trouble it is stored");
+  }
+
+  // The same for files and folders: not written twice, not into another folder, and a full folder is not deleted
+  public static void aFailedLookupChangesNothing() throws Exception
+  {
+    java.io.PrintStream console = System.out;
+    System.setOut(new java.io.PrintStream(OutputStream.nullOutputStream()));
+    try
+    {
+      for (boolean known : new boolean[] { false, true }) for (int silent = 0; silent < 8; silent++) for (String what : new String[] { "write", "new", "mkdir", "delete" })
+      {
+        FakeDrive fake = new FakeDrive();
+        String box = fake.add("box", "rootid", FOLDER, new byte[0]);
+        fake.add("a.txt", box, "text/plain", "old".getBytes());
+        GoogleDriveProvider drive = new GoogleDriveProvider("s@example.org", "Google Drive x", fake, "Google Drive x");
+        if (known) check(drive.exists("mydrive/box/a.txt"), "it is there");
+        fake.silent = silent;
+        try
+        {
+          if ("write".equals(what)) write(drive, "mydrive/box/a.txt", "new");
+          else if ("new".equals(what)) write(drive, "mydrive/box/b.txt", "b");
+          else if ("mkdir".equals(what)) drive.mkdir("mydrive/box/sub");
+          else drive.delete("mydrive/box", false);
+          check(!"delete".equals(what), "a folder with a file in it is not deleted, " + silent + " calls without an answer");
+        }
+        catch (Exception e) {}
+        fake.silent = 0;
+        String when = what + ", " + silent + " calls without an answer";
+        same(fake.count("a.txt"), 1L, "one a.txt: " + when);
+        same(fake.files.values().stream().filter(f -> "rootid".equals(((Object[]) f.get("parents"))[0])).count(), 1L, "nothing new beside the folder: " + when);
+        check(!Boolean.TRUE.equals(fake.files.get(box).get("trashed")), "the folder stays: " + when);
+        check(drive.exists("mydrive/box/a.txt"), "and the file is found again: " + when);
+        check(!drive.exists("mydrive/box/none.txt") && !drive.exists("mydrive/none/a.txt") && !drive.exists("id0000000000000000000099"), "what is not there is not there: " + when);
+      }
+    }
+    finally { System.setOut(console); }
   }
 
   public static void driveSaysWhenSomethingWasNotStored() throws Exception

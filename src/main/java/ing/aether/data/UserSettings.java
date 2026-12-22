@@ -105,6 +105,8 @@ public class UserSettings
   {
     // Only the user's own: anybody can share a file of this name, and it decides about servers, tools and schedules
     String listJson = drive.list("name = '" + SETTINGS_FILENAME + "' and 'me' in owners and trashed = false", null);
+    // No answer does not mean "no settings yet": a new, empty file would hide the real one
+    if (listJson == null) throw new Exception(drive.getProblem());
     Map<String, Object> res = parse(listJson);
     Object[] files = res.get("files") instanceof Object[] ? (Object[]) res.get("files") : null;
     if (files == null || files.length == 0) return null;

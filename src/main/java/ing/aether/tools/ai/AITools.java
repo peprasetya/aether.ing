@@ -300,13 +300,21 @@ public class AITools
 
   public static boolean exists(WebSession session, String pathStr)
   {
-    try
-    {
-      String fullPath = ensureFullPath(session, pathStr);
-      PathMap path = new PathMap("/read/" + fullPath, session);
-      FileProvider provider = path.getProvider();
-      return provider != null && provider.exists(path.getSuffix());
-    } catch (Exception e) { return false; }
+    try { return isThere(session, pathStr); } catch (Exception e) { return false; }
+  }
+
+  // True only when the storage says that there is no such file. exists() is also false when it does not answer
+  public static boolean isMissing(WebSession session, String pathStr)
+  {
+    try { return !isThere(session, pathStr); } catch (Exception e) { return false; }
+  }
+
+  // The question itself: a storage that does not answer is an error
+  public static boolean isThere(WebSession session, String pathStr) throws Exception
+  {
+    PathMap path = new PathMap("/read/" + ensureFullPath(session, pathStr), session);
+    if (path.getProvider() == null) throw new Exception("Provider not found for path: " + pathStr);
+    return path.getProvider().exists(path.getSuffix());
   }
 
   public static String resolveRelativePath(WebSession session, String pathStr)

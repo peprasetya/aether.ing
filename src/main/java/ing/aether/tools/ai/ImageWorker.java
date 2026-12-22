@@ -705,7 +705,10 @@ public class ImageWorker
     lock.lock();
     try
     {
-      Map<String, Object> doc = sidecarOrDefault(session, imagePath);
+      Map<String, Object> doc = loadSidecar(session, imagePath);
+      // Layers that cannot be read right now stay as they are; the new image opens by itself then
+      if (doc == null && !AITools.isMissing(session, sidecarPath)) return null;
+      if (doc == null) doc = defaultSidecar(session, imagePath);
       if (doc == null) return null;
       int cw = asInt(doc.get("width"), w), ch = asInt(doc.get("height"), h);
       Map<String, Object> layer = new HashMap<>();

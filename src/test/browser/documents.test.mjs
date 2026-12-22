@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { check, same, sleep, test } from './lib.mjs';
 
 const text = 'editor.getValue()';
@@ -333,4 +333,22 @@ test('a page from before the update cannot overwrite a file it has not read', as
   await p.eval('window.documentArrived=undefined;window.oldPage=true;history.replaceState(null,"","/tree/Projects/box/read/Projects/box/two.txt");makeRequest("read/Projects/box/two.txt",null,false)');
   await p.until('!window.oldPage && typeof openDoc !== "undefined" && openDoc && openDoc.url.endsWith("two.txt")');
   same(await p.eval(text), 'two\n', 'the page is a new one, with the file');
+});
+
+test('a picture whose layers cannot be read is not opened without them', async (t) =>
+{
+  const layer = (id) => ({ id, name: id, src: 'pic.png', x: 8, y: 8, scale: 1, rotation: 0, opacity: 1, visible: true });
+  const layers = JSON.stringify({ version: 1, width: 16, height: 16, layers: [layer('base'), layer('two')] });
+  t.write('pic.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'));
+  t.write('pic.png.layers.json', layers);
+  chmodSync(t.path('pic.png.layers.json'), 0);
+  const p = await t.open('README.md');
+  await p.eval('openFile("Projects/box/pic.png")');
+  await p.until('(' + bar + ').includes("could not be opened")');
+  check(await p.eval('!imgDoc && !imgUrl'), 'its viewer does not show it as a picture without layers');
+  chmodSync(t.path('pic.png.layers.json'), 0o644);
+  await pressBar(p, 'Try again');
+  await p.until('imgDoc && imgDoc.layers.length === 2');
+  same(await p.eval(bar), '');
+  same(t.disk('pic.png.layers.json'), layers);
 });

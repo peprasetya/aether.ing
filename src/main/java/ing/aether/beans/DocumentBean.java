@@ -122,12 +122,13 @@ public class DocumentBean extends BeanObject
         // text save buffer is left alone so no autosave baseline ever points at an image
         if (ImageWorker.isImagePath(subPath))
         {
-          image = true;
           String sidecar = subPath + ImageWorker.SIDECAR_SUFFIX;
           if (provider.exists(sidecar)) try (InputStream is = provider.getInputStream(sidecar))
           {
             fileContent = new String(is.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
           }
+          // Only now: shown without the layers that could not be read, its next change would replace them
+          image = true;
           if (isAjaxCall()) contentType = "text/plain; charset=utf-8";
           return;
         }

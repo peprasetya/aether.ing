@@ -210,7 +210,7 @@ public class AgentWorker
       catch (Exception e)
       {
         // Only start from an empty config when the file truly doesn't exist; a transient read failure must not wipe it
-        if (AITools.exists(session, configPath)) throw new Exception("Config read failed for " + configPath + ", skipping write to avoid data loss: " + e.getMessage(), e);
+        if (!AITools.isMissing(session, configPath)) throw new Exception("Config read failed for " + configPath + ", skipping write to avoid data loss: " + e.getMessage(), e);
         configContent = "{}";
       }
       if (configContent == null || configContent.trim().isEmpty()) configContent = "{}";
@@ -2754,8 +2754,9 @@ public class AgentWorker
       boolean toolError = false;
       try {
         // Existing files must be modified via patchFile: auto-reject overwrites without user interaction
-        // and hand the model the current content so it can patch instead
-        if (("writeFile".equals(name) || "createFile".equals(name)) && fileExists)
+        // and hand the model the current content so it can patch instead. A "no" is asked again: when the storage
+        // did not answer above, this is an error, and no file is replaced as if it were a new one
+        if (("writeFile".equals(name) || "createFile".equals(name)) && pathArg != null && (fileExists || AITools.isThere(session, pathArg)))
         {
           String existing = "";
           try { existing = AITools.readFile(session, pathArg); } catch (Exception re) {}
