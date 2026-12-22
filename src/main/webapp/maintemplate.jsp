@@ -1,4 +1,4 @@
-<%@page pageEncoding="UTF-8" %><jsp:useBean id="bean" scope="request" class="ing.aether.beans.BeanObject" /><html>
+<%@page pageEncoding="UTF-8" %><jsp:useBean id="bean" scope="request" class="ing.aether.beans.BeanObject" /><html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no">
@@ -6,6 +6,7 @@
 <meta name="theme-color" content="#2563eb">
 <link rel="manifest" href="/resources/manifest.json">
 <link rel="apple-touch-icon" href="/images/Aether.ing.png">
+<link rel="icon" href="/images/Aether.ing.png">
 <title>aether.ing</title>
 <%
   // The files' times in the address: a browser fetches them again only after they changed
@@ -46,23 +47,23 @@
   <div class="menu-items">
     <div id="hw-monitor" class="hw-monitor"></div>
     <span id="run-attention-badge" class="attention-badge hidden" onclick="toggleRunsPanel(event)" title="Agent runs waiting for you"></span>
-    <div class="menu-btn" onclick="toggleProfileMenu(event)">
+    <div class="menu-btn" onclick="toggleProfileMenu(event)" role="button" tabindex="0" aria-label="Settings and account">
       <div class="ws-status" id="ws-status">
         <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.7 0 5-2.3 5-5s-2.3-5-5-5-5 2.3-5 5 2.3 5 5 5zm0 2c-3.3 0-10 1.7-10 5v3h20v-3c0-3.3-6.7-5-10-5z"/></svg>
       </div>
       <div id="profile-menu-container">
       <div id="profile-dropdown" class="profile-dropdown">
         <% if (bean.isAdmin()) { %>
-        <div class="dropdown-item" onclick="showSettings()">Settings</div>
+        <div class="dropdown-item" role="button" tabindex="0" onclick="showSettings()">Settings</div>
         <% 
           Object[] auths = ing.aether.Aether.getProperties("Authentication");
           if (auths == null || auths.length == 0) { 
         %>
-        <div class="dropdown-item" onclick="if(typeof showView === 'function')showView('browser');makeRequest('setup','')">System Setup</div>
+        <div class="dropdown-item" role="button" tabindex="0" onclick="if(typeof showView === 'function')showView('browser');makeRequest('setup','')">System Setup</div>
         <% } %>
         <% } %>
-        <div class="dropdown-item" onclick="enablePushNotifications()">Enable Notifications</div>
-        <div class="dropdown-item logout" onclick="logout()">Logout</div>
+        <div class="dropdown-item" role="button" tabindex="0" onclick="enablePushNotifications()">Enable Notifications</div>
+        <div class="dropdown-item logout" role="button" tabindex="0" onclick="logout()">Logout</div>
       </div>
       </div>
     </div>
@@ -70,7 +71,7 @@
 </header>
 
 <div class="workspace" id="workspace">
-  <div class="pane" id="pane-files">
+  <div class="pane" id="pane-files" role="navigation" aria-label="Explorer">
     <div class="pane-header">
       <span>Explorer</span>
       <div class="explorer-actions">
@@ -105,7 +106,7 @@
     <div id="move-chip" class="selection-preview hidden">
       <div class="selection-header">
         <span id="move-chip-text">Moving…</span>
-        <span class="selection-clear" onclick="cancelMoveItem()" title="Cancel move">✕</span>
+        <span class="selection-clear" role="button" tabindex="0" onclick="cancelMoveItem()" title="Cancel move">✕</span>
       </div>
     </div>
     <%-- While the server works on a file operation: on Google Drive every file is its own call --%>
@@ -122,13 +123,14 @@
       <button type="button" class="p-btn" onclick="untickAll()" title="Untick all">✕</button>
     </div>
     <div id="search-results" class="search-results hidden"></div>
-    <nav id="menu" class="file-list"></nav>
+    <div id="menu" class="file-list" role="tree" aria-label="Files" tabindex="0"></div>
+    <div class="splitter" data-pane="files" role="separator" aria-orientation="vertical" aria-label="Width of the explorer" aria-valuemin="170" aria-valuemax="560" aria-valuenow="250" tabindex="0"></div>
   </div>
 
-  <div class="pane" id="pane-editor">
+  <div class="pane" id="pane-editor" role="main">
     <div class="pane-header">
       <div class="filename-container">
-        <span id="current-filename">Untitled</span>
+        <span id="current-filename">No file open</span>
         <span id="save-status"></span>
       </div>
       <button class="explorer-action-btn" onclick="toggleTerminal()" title="Terminal (SSH projects)" id="terminal-toggle-btn">
@@ -233,13 +235,14 @@
     <textarea id="file-content-buffer" style="display:none"></textarea>
   </div>
 
-  <div class="pane" id="pane-chat">
+  <div class="pane" id="pane-chat" role="complementary" aria-label="AI Assistant">
+    <div class="splitter" data-pane="chat" role="separator" aria-orientation="vertical" aria-label="Width of the AI pane" aria-valuemin="260" aria-valuemax="900" aria-valuenow="350" tabindex="0"></div>
     <div class="pane-header">
       <span>AI Assistant</span>
       <div class="header-selectors" id="header-selectors">
         <!-- Only this wrapper is regenerated by menu.jsp; the chat-history menu below must survive that refresh -->
         <div id="agent-select-container">
-          <select id="agent-select" class="agent-select" onchange="onAgentChange()"></select>
+          <select id="agent-select" class="agent-select" aria-label="Agent" onchange="onAgentChange()"></select>
         </div>
         <div id="runs-menu-container">
           <button class="explorer-action-btn" onclick="toggleRunsPanel(event)" title="Agent runs (all devices)">
@@ -270,7 +273,7 @@
     <div class="chat-container">
       <div id="run-banner" class="run-banner hidden"></div>
       <div id="todo-card" class="todo-card hidden">
-        <div class="todo-header" onclick="toggleTodoCard()">
+        <div class="todo-header" role="button" tabindex="0" onclick="toggleTodoCard()">
           <span id="todo-title">📋 Tasks</span>
           <span id="todo-progress"></span>
         </div>
@@ -288,11 +291,11 @@
         </button>
         <div id="ai-options-body" class="ai-options-body">
         <div class="chat-selectors" id="ai-selectors">
-          <select id="model-select" class="model-select" onchange="renderThinkingOptions()">
+          <select id="model-select" class="model-select" aria-label="Model" onchange="renderThinkingOptions()">
             <!-- Models will be populated here -->
           </select>
           <select id="image-model-select" class="model-select hidden" title="Image model"></select>
-          <select id="thinking-mode" class="thinking-select">
+          <select id="thinking-mode" class="thinking-select" aria-label="Thinking">
              <option value="off">🧠 Thinking: off</option>
              <option value="low">🧠 Thinking: low</option>
              <option value="medium">🧠 Thinking: medium</option>
@@ -363,20 +366,20 @@
         <div id="selection-preview" class="selection-preview hidden">
           <div class="selection-header">
             <span>Selection</span>
-            <span class="selection-clear" onclick="clearEditorSelection()" title="Clear Selection">✕</span>
+            <span class="selection-clear" role="button" tabindex="0" onclick="clearEditorSelection()" title="Clear Selection">✕</span>
           </div>
           <div id="selection-text" class="selection-text"></div>
         </div>
         <div id="terminal-attach-chip" class="selection-preview hidden">
           <div class="selection-header">
             <span>Terminal output attached</span>
-            <span class="selection-clear" onclick="clearTerminalContext()" title="Remove attachment">✕</span>
+            <span class="selection-clear" role="button" tabindex="0" onclick="clearTerminalContext()" title="Remove attachment">✕</span>
           </div>
           <div id="terminal-attach-text" class="selection-text"></div>
         </div>
         <div class="chat-input-area">
-          <textarea rows="1" class="chat-input" id="chat-input" placeholder="Ask AI..." title="Enter sends, Shift+Enter starts a new line"></textarea>
-          <button class="send-btn" id="send-btn" onclick="sendChatMessage()">➤</button>
+          <textarea rows="1" aria-label="Message to the AI" class="chat-input" id="chat-input" placeholder="Ask AI..." title="Enter sends, Shift+Enter starts a new line"></textarea>
+          <button class="send-btn" id="send-btn" onclick="sendChatMessage()" title="Send (Enter)" aria-label="Send">➤</button>
           <button class="send-btn hidden" id="steer-interrupt-btn" onclick="sendSteerInterrupt()" title="Interrupt the current answer and apply this message now">⚡</button>
           <button class="send-btn hidden" id="stop-btn" onclick="stopAiActivity()" title="Stop AI">⏹</button>
         </div>

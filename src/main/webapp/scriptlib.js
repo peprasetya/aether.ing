@@ -100,7 +100,7 @@ function checkExpansion(root) {
     }
 
     // Apply highlight if this is the opened file
-    if ((url === openedFile || itemId === openedFile) && el.classList.contains('file-item')) {
+    if (currentFileUrl && (url === currentFileUrl || itemId === currentFileUrl) && el.classList.contains('file-item')) {
       el.classList.add('opened');
     }
 
@@ -245,7 +245,8 @@ function alertContents(httpRequest)
        else if ('initMenu'==item)
        {
     	 initMenu();
-       } else if ('initAIUI'==item)
+         renderStartPage();
+      } else if ('initAIUI'==item)
        {
          if (typeof onAgentChange === 'function') onAgentChange();
        } else if ('initList'==item && initList)initList();
@@ -577,6 +578,7 @@ function initEditor() {
       "Cmd-/": "toggleComment"
     }
   });
+  editor.getInputField().setAttribute('aria-label', 'Text of the open file');
   editor.on('cursorActivity', updateCursorPlace);
   editor.on('keydown', function(cm, e)
   {
@@ -925,6 +927,7 @@ document.addEventListener('DOMContentLoaded', function()
   {
     sendTreeWatch(false);
     updateTickBar();
+    describeTree();
   }).observe(menu, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
 });
 
@@ -1488,7 +1491,7 @@ function setFileName(name, loading)
   const el = document.getElementById('current-filename');
   if (el)
   {
-    el.textContent = name || 'Untitled';
+    el.textContent = name || 'No file open';
     el.classList.toggle('loading', !!loading);
   }
   const count = /^\(\d+\) /.exec(document.title);
@@ -2416,9 +2419,10 @@ function showItemMenu(event, kebabEl) {
   del.textContent = 'Delete';
   del.onclick = function() {
     closeItemMenu();
-    showConfirm('Delete "' + itemName + '"?' + deletionNote(itemPath), function() { deletedHere.push(itemPath); treeOperation('deleteitem/' + encodePath(itemPath), '', 'Deleting ' + itemName + '…', [li]); }, 'Delete');
+    askDelete(li);
   };
   menu.appendChild(del);
+  menu.querySelectorAll('.dropdown-item').forEach(function(item) { usable(item); });
 
   document.body.appendChild(menu);
   menu.classList.add('show');
@@ -2432,6 +2436,13 @@ function showItemMenu(event, kebabEl) {
   if (left + menuRect.width > window.innerWidth) left = Math.max(0, window.innerWidth - menuRect.width - 8);
   menu.style.top = top + 'px';
   menu.style.left = left + 'px';
+}
+
+function askDelete(li)
+{
+  const itemPath = li.dataset.url;
+  const itemName = li.getAttribute('title') || pathName(itemPath);
+  showConfirm('Delete "' + itemName + '"?' + deletionNote(itemPath), function() { deletedHere.push(itemPath); treeOperation('deleteitem/' + encodePath(itemPath), '', 'Deleting ' + itemName + '…', [li]); }, 'Delete');
 }
 
 function closeItemMenu() {
@@ -2626,6 +2637,7 @@ function selectWorkingDirectory(el) {
   el.classList.add('selected');
   window.workingDir = itemId; 
   updateActionButtons();
+  renderStartPage();
   console.log("Working Directory selected:", url, "ID:", itemId);
   
   showAddress();
@@ -2845,6 +2857,7 @@ function showView(view) {
 
   const imageCont = document.getElementById('image-container');
   if (panel) panel.classList.toggle('hidden', view !== 'browser');
+  if (view === 'browser') renderStartPage();
   if (editorCont) editorCont.classList.toggle('hidden', view !== 'editor');
   if (imageCont) imageCont.classList.toggle('hidden', view !== 'image');
   const videoCont = document.getElementById('video-container');
@@ -3424,6 +3437,8 @@ function renderSessionList(sessions, currentId)
       del.className = 'session-delete';
       del.textContent = '🗑';
       del.title = 'Delete this chat';
+      usable(del, 'Delete the chat ' + sess.title);
+      usable(row);
       del.onclick = function(e) {
         e.stopPropagation();
         if (busy) return;
@@ -6112,7 +6127,7 @@ function appendMessage(role, content, thinking, timeStr, model)
   let html = '<div class="msg-meta"><span class="msg-role-time"><span class="msg-role">' + escapeHtml(roleName) + '</span><span class="msg-time">' + time + '</span></span><span class="msg-actions"><button class="reuse-msg-btn" title="Reuse in chat input">↩</button><button class="copy-msg-btn" title="Copy Message">📋</button></span></div>';
 
   if (thinking)
-    html += '<div class="thinking-block collapsed" onclick="this.classList.toggle(\'collapsed\')"><div class="thinking-header" onclick="event.stopPropagation(); this.closest(\'.thinking-block\').classList.toggle(\'collapsed\');">Thought Process ▾</div><div class="thinking-content"></div></div>';
+    html += '<div class="thinking-block collapsed" onclick="this.classList.toggle(\'collapsed\')"><div class="thinking-header" role="button" tabindex="0" onclick="event.stopPropagation(); this.closest(\'.thinking-block\').classList.toggle(\'collapsed\');">Thought Process ▾</div><div class="thinking-content"></div></div>';
 
   html += '<div class="msg-content"></div>';
   msgDiv.innerHTML = html;
@@ -6194,6 +6209,7 @@ function appendToLastMessage(delta, thinking, model)
         header.closest('.thinking-block').classList.toggle('collapsed');
       };
       header.textContent = 'Thought Process ▾';
+      usable(header);
       thinkDiv.appendChild(header);
       var content = document.createElement('div');
       content.className = 'thinking-content';
@@ -8978,6 +8994,254 @@ function onDocMediaSaved(saved, problem)
   resetDocMediaButton();
   if (problem) showDocMediaProblem(problem);
   else finishDocMedia();
+}
+
+// ----- The width of the side panes -----
+// Dragged at their inner edges, or with the arrow keys; a double click brings the usual width back. Kept in this browser
+const PANE_KEY = 'aether.panes';
+const PANE_LIMITS = { files: [170, 560, 250], chat: [260, 900, 350] };
+
+function setPaneWidth(name, width, keep)
+{
+  const limit = PANE_LIMITS[name];
+  const other = name === 'files' ? 'chat' : 'files';
+  const room = window.innerWidth - (parseInt(document.documentElement.style.getPropertyValue('--' + other + '-width'), 10) || PANE_LIMITS[other][2]) - 320;
+  const now = Math.round(Math.max(limit[0], Math.min(limit[1], room, width)));
+  document.documentElement.style.setProperty('--' + name + '-width', now + 'px');
+  const bar = document.querySelector('.splitter[data-pane="' + name + '"]');
+  if (bar) bar.setAttribute('aria-valuenow', now);
+  if (!keep) return;
+  try
+  {
+    const saved = JSON.parse(localStorage.getItem(PANE_KEY) || '{}');
+    saved[name] = now;
+    localStorage.setItem(PANE_KEY, JSON.stringify(saved));
+  }
+  catch (e) {}
+  if (editor) editor.refresh();
+}
+
+document.addEventListener('DOMContentLoaded', function()
+{
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(PANE_KEY)) || {}; } catch (e) {}
+  document.querySelectorAll('.splitter').forEach(function(bar)
+  {
+    const name = bar.dataset.pane;
+    const pane = document.getElementById('pane-' + name);
+    const way = name === 'files' ? 1 : -1;
+    if (saved[name]) setPaneWidth(name, saved[name], false);
+    bar.addEventListener('pointerdown', function(e)
+    {
+      const from = e.clientX, width = pane.offsetWidth;
+      e.preventDefault();
+      bar.setPointerCapture(e.pointerId);
+      bar.classList.add('dragging');
+      const move = function(m) { setPaneWidth(name, width + (m.clientX - from) * way, false); };
+      const end = function(m)
+      {
+        bar.removeEventListener('pointermove', move);
+        bar.removeEventListener('pointerup', end);
+        bar.removeEventListener('pointercancel', end);
+        bar.classList.remove('dragging');
+        setPaneWidth(name, pane.offsetWidth, true);
+      };
+      bar.addEventListener('pointermove', move);
+      bar.addEventListener('pointerup', end);
+      bar.addEventListener('pointercancel', end);
+    });
+    bar.addEventListener('dblclick', function() { setPaneWidth(name, PANE_LIMITS[name][2], true); });
+    bar.addEventListener('keydown', function(e)
+    {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault();
+      setPaneWidth(name, pane.offsetWidth + (e.key === 'ArrowRight' ? 20 : -20) * way, true);
+    });
+  });
+});
+
+// ----- The start page: what the editor pane shows while no file is open -----
+function renderStartPage()
+{
+  const panel = document.getElementById('panel');
+  if (!panel || currentFileUrl || document.body.classList.contains('logged-out')) return;
+  // The login and setup pages use the same place
+  if (panel.firstElementChild && !panel.querySelector('.start-page')) return;
+  panel.textContent = '';
+  const page = document.createElement('div');
+  page.className = 'start-page';
+  const add = function(tag, text, cls)
+  {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    if (cls) el.className = cls;
+    page.appendChild(el);
+    return el;
+  };
+  const row = document.createElement('div');
+  row.className = 'start-actions';
+  const action = function(text, run, title)
+  {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'p-btn';
+    b.textContent = text;
+    if (title) b.title = title;
+    b.onclick = run;
+    row.appendChild(b);
+  };
+  const storages = document.querySelectorAll('#menu li.tree-provider').length;
+  if (!storages)
+  {
+    add('h2', 'Connect your files');
+    add('p', 'Aether works on files where they are: on a server over SSH, in Google Drive or in Dropbox. Connect one to begin.');
+    action('Add storage', function() { showDialog('provider', ''); });
+  }
+  else if (!window.workingDir)
+  {
+    add('h2', 'Choose a project folder');
+    add('p', 'Double-click a folder in the explorer, or choose "Set Work Dir" in its ⋮ menu. The AI then works in that folder, and it keeps its chats there.');
+    action('Open a file…', openQuickOpen, 'Ctrl+P');
+  }
+  else
+  {
+    add('h2', pathName(window.workingDir));
+    add('p', 'Open a file on the left, or tell the AI what to do.');
+    action('Open a file…', openQuickOpen, 'Ctrl+P');
+    action('New file', createNewFile);
+    action('Upload files', function() { chooseUpload(); });
+  }
+  page.appendChild(row);
+  const recent = recentFiles().slice(0, 8);
+  if (recent.length)
+  {
+    add('h3', 'Recently open');
+    const list = document.createElement('div');
+    recent.forEach(function(url)
+    {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'search-hit';
+      b.appendChild(document.createTextNode('📄 ' + pathName(url)));
+      const small = document.createElement('small');
+      small.textContent = ' ' + pathDir(url);
+      b.appendChild(small);
+      b.onclick = function() { openFile(url); };
+      list.appendChild(b);
+    });
+    page.appendChild(list);
+  }
+  panel.appendChild(page);
+}
+
+// ----- Working by keyboard -----
+// Things that react to a click but are no buttons are made to act like ones
+function usable(el, label)
+{
+  if (!el) return el;
+  el.tabIndex = 0;
+  el.setAttribute('role', 'button');
+  if (label) el.setAttribute('aria-label', label);
+  return el;
+}
+
+document.addEventListener('keydown', function(e)
+{
+  const el = e.target;
+  if ((e.key !== 'Enter' && e.key !== ' ') || !el || !el.getAttribute || el.getAttribute('role') !== 'button' || ['BUTTON', 'A', 'INPUT'].indexOf(el.tagName) >= 0) return;
+  e.preventDefault();
+  el.click();
+});
+
+// The explorer: arrows move and open, Enter opens, Space ticks, F2 renames, Delete deletes, Shift+F10 is the ⋮ menu
+function treeRows()
+{
+  return Array.from(document.querySelectorAll('#menu li')).filter(function(li) { return li.offsetParent; });
+}
+
+function focusTreeRow(li)
+{
+  if (!li) return;
+  document.querySelectorAll('#menu li[tabindex="0"]').forEach(function(el) { el.tabIndex = -1; });
+  li.tabIndex = 0;
+  li.focus({ preventScroll: true });
+  li.scrollIntoView({ block: 'nearest' });
+}
+
+document.addEventListener('DOMContentLoaded', function()
+{
+  const tree = document.getElementById('menu');
+  if (!tree) return;
+  tree.addEventListener('focus', function() { focusTreeRow(tree.querySelector('li.opened') || tree.querySelector('li.selected') || treeRows()[0]); });
+  tree.addEventListener('focusin', function(e) { tree.tabIndex = e.target === tree ? 0 : -1; });
+  tree.addEventListener('focusout', function(e) { if (!tree.contains(e.relatedTarget)) tree.tabIndex = 0; });
+  tree.addEventListener('keydown', function(e)
+  {
+    const li = e.target.tagName === 'LI' ? e.target : null;
+    if (!li || e.ctrlKey || e.metaKey || e.altKey) return;
+    const rows = treeRows();
+    const at = rows.indexOf(li);
+    const folder = li.dataset.type != 3;
+    const open = folder && !li.classList.contains('collapsed');
+    if (e.key === 'ArrowDown') focusTreeRow(rows[at + 1]);
+    else if (e.key === 'ArrowUp') focusTreeRow(rows[at - 1]);
+    else if (e.key === 'Home') focusTreeRow(rows[0]);
+    else if (e.key === 'End') focusTreeRow(rows[rows.length - 1]);
+    else if (e.key === 'ArrowRight')
+    {
+      if (folder && !open) reloadTreeFolder(li);
+      else if (open) focusTreeRow(rows[at + 1]);
+    }
+    else if (e.key === 'ArrowLeft')
+    {
+      if (open) toggleFolder(li);
+      else focusTreeRow(li.parentElement.tagName === 'UL' ? li.parentElement.previousElementSibling : null);
+    }
+    else if (e.key === 'Enter')
+    {
+      if (folder && open) toggleFolder(li);
+      else if (folder) reloadTreeFolder(li);
+      else li.click();
+    }
+    else if (e.key === ' ' && li.querySelector('.ctx-toggle')) li.querySelector('.ctx-toggle').click();
+    else if ((e.key === 'F10' && e.shiftKey) || e.key === 'ContextMenu')
+    {
+      const kebab = li.querySelector('.tree-kebab');
+      if (kebab) showItemMenu(e, kebab);
+      const first = document.querySelector('#item-menu .dropdown-item');
+      if (first) first.focus();
+    }
+    else if (e.key === 'F2' && li.dataset.type != 1) showRenameDialog(li.dataset.url, li.getAttribute('title'));
+    else if (e.key === 'Delete' && li.dataset.type != 1) askDelete(li);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  });
+});
+
+// What the explorer's rows are is said to screen readers; its rows are written by the server and by buildTreeItem
+function describeTree()
+{
+  document.querySelectorAll('#menu ul:not([role])').forEach(function(ul) { ul.setAttribute('role', 'group'); });
+  document.querySelectorAll('#menu li:not([role])').forEach(function(li)
+  {
+    li.setAttribute('role', 'treeitem');
+    li.tabIndex = -1;
+    const tick = li.querySelector('.ctx-toggle');
+    if (tick)
+    {
+      tick.tabIndex = -1;
+      tick.setAttribute('aria-label', 'Tick ' + (li.getAttribute('title') || ''));
+    }
+    const kebab = li.querySelector('.tree-kebab');
+    if (kebab) kebab.setAttribute('aria-hidden', 'true');
+    li.querySelectorAll('img').forEach(function(img) { img.alt = ''; });
+  });
+  document.querySelectorAll('#menu li.tree-folder, #menu li.tree-provider').forEach(function(li)
+  {
+    const open = String(!li.classList.contains('collapsed'));
+    if (li.getAttribute('aria-expanded') !== open) li.setAttribute('aria-expanded', open);
+  });
 }
 
 // ----- Mobile: the visible height -----

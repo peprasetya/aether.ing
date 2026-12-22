@@ -348,6 +348,8 @@ public class AgentWorker
         agentMaps.add(map);
       } catch (Exception e) { e.printStackTrace(); }
     }
+    // The general assistant first: it is what a newcomer starts with
+    agentMaps.sort(Comparator.comparing((Map<String, Object> a) -> !"general".equals(a.get("id"))).thenComparing(a -> String.valueOf(a.get("name")), String.CASE_INSENSITIVE_ORDER));
   }
 
   public static List<Agent> getAgents()

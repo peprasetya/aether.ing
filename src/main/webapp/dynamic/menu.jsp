@@ -9,7 +9,7 @@
 <%-- Replaces only the agent select: targeting the whole header-selectors bar wiped out the
      chat-history button and its dropdown, which live in maintemplate.jsp and are not re-rendered here --%>
 <replacehtml id="agent-select-container">
-  <select id="agent-select" class="agent-select" onchange="onAgentChange()" data-agents='<%=agentsJson%>'>
+  <select id="agent-select" class="agent-select" aria-label="Agent" onchange="onAgentChange()" data-agents='<%=agentsJson%>'>
     <% for (Map<String, Object> agent : bean.getAgentList()) { %>
       <option value="<%=AjaxText.html(agent.get("id"))%>"><%=AjaxText.html(agent.get("name"))%></option>
     <% } %>
@@ -18,7 +18,7 @@
 <%-- Text models drive the chat; image models only the image tools, and onAgentChange shows that
      second select for image agents. Embedding models belong in neither and are left out --%>
 <replacehtml id="ai-selectors">
-  <select id="model-select" class="model-select" onchange="renderThinkingOptions()">
+  <select id="model-select" class="model-select" aria-label="Model" onchange="renderThinkingOptions()">
     <% for (String model : ing.aether.tools.ai.LlmProviders.filterKind(bean.getModels(), ing.aether.tools.ai.LlmProviders.KindText)) {
       int sepIdx = model.indexOf("::");
       String label = sepIdx > 0 ? "[" + model.substring(0, sepIdx) + "] " + model.substring(sepIdx + 2) : model;
@@ -60,7 +60,7 @@
       <option value="<%=AjaxText.html(model)%>"><%=AjaxText.html(label)%></option>
     <% } %>
   </select>
-  <select id="thinking-mode" class="thinking-select">
+  <select id="thinking-mode" class="thinking-select" aria-label="Thinking">
      <option value="off">🧠 Thinking: off</option>
      <option value="low">🧠 Thinking: low</option>
      <option value="medium">🧠 Thinking: medium</option>
@@ -72,17 +72,17 @@
 <replacehtml id="profile-menu-container">
       <div id="profile-dropdown" class="profile-dropdown">
         <% if (bean.isAdmin()) { %>
-        <div class="dropdown-item" onclick="showSettings()">Settings</div>
-        <div class="dropdown-item" onclick="toggleMonitor()">H/w Monitor</div>
+        <div class="dropdown-item" role="button" tabindex="0" onclick="showSettings()">Settings</div>
+        <div class="dropdown-item" role="button" tabindex="0" onclick="toggleMonitor()">H/w Monitor</div>
         <% 
           Object[] auths = ing.aether.Aether.getProperties(ing.aether.Aether.PropAuth);
           if (auths == null || auths.length == 0) { 
         %>
-        <div class="dropdown-item" onclick="if(typeof showView === 'function')showView('browser');makeRequest('setup','')">System Setup</div>
+        <div class="dropdown-item" role="button" tabindex="0" onclick="if(typeof showView === 'function')showView('browser');makeRequest('setup','')">System Setup</div>
         <% } %>
         <% } %>
-        <div class="dropdown-item" onclick="enablePushNotifications()">Enable Notifications</div>
-        <div class="dropdown-item logout" onclick="logout()">Logout</div>
+        <div class="dropdown-item" role="button" tabindex="0" onclick="enablePushNotifications()">Enable Notifications</div>
+        <div class="dropdown-item logout" role="button" tabindex="0" onclick="logout()">Logout</div>
       </div>
 </replacehtml>
 <% if (!"1".equals(request.getParameter("noTree"))) { %>

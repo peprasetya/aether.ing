@@ -34,7 +34,7 @@ for (const [device, size] of [['desktop', [1440, 900]], ['phone', [390, 780, tru
   check(await p.eval('(function(){var b=document.querySelector(".patch-actions").getBoundingClientRect();return Array.from(document.querySelectorAll(".patch-actions button")).every(x=>{var r=x.getBoundingClientRect();return r.right<=b.right+1&&r.bottom<=b.bottom+1})})()'), 'the buttons fit their card');
   // Reading further up is respected, and the way back is offered
   await p.eval('document.getElementById("chat-history").scrollTop = 0');
-  await p.until('document.getElementById("chat-down").textContent.includes("waits")');
+  await p.until('document.getElementById("chat-down").offsetHeight > 0 && document.getElementById("chat-down").textContent.includes("waits")');
   await p.click('#chat-down');
   await p.until(inView('document.querySelector(".patch-block .review-approve")'));
   await p.eval('document.querySelector(".patch-block .review-approve").click()');

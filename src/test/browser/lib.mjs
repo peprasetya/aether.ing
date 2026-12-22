@@ -176,6 +176,7 @@ export async function openPage(chrome, opts = {})
     await page.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
   };
   page.close = async () => { try { await fetch('http://127.0.0.1:' + chrome.port + '/json/close/' + info.id); } catch (e) {} ws.close(); };
+  await page.send('Emulation.setFocusEmulationEnabled', { enabled: true });
   await page.size(...(opts.size || [1440, 900]));
   await page.scheme(opts.scheme || 'light');
   return page;
@@ -233,7 +234,7 @@ export async function runAll(filter)
       {
         failed++;
         console.log('  FAIL  ' + one.name + '\n    ' + (e.stack || e).toString().split('\n').slice(0, 6).join('\n    '));
-        if (process.env.DEBUG) for (const p of pages) console.log('    state ', JSON.stringify(await p.eval('({url:location.href,open:typeof openDoc==="undefined"?null:openDoc&&{url:openDoc.url,halted:openDoc.halted,saving:openDoc.saving,failures:openDoc.failures,version:openDoc.version},current:currentFileUrl,status:document.getElementById("save-status").textContent,bar:document.getElementById("doc-bar").innerText,toasts:Array.from(document.querySelectorAll(".notification")).map(n=>n.textContent),drafts:Object.keys(localStorage).filter(k=>k.startsWith("aether.draft")),user:window.aetherUser,text:editor&&editor.getValue().slice(-80)})').catch((x) => String(x))));
+        if (process.env.DEBUG) for (const p of pages) console.log('    state ', JSON.stringify(await p.eval('({url:location.href,open:typeof openDoc==="undefined"?null:openDoc&&{url:openDoc.url,halted:openDoc.halted,saving:openDoc.saving,failures:openDoc.failures,version:openDoc.version},current:currentFileUrl,status:document.getElementById("save-status").textContent,bar:document.getElementById("doc-bar").innerText,toasts:Array.from(document.querySelectorAll(".notification")).map(n=>n.textContent),drafts:Object.keys(localStorage).filter(k=>k.startsWith("aether.draft")),user:window.aetherUser,text:editor&&editor.getValue().slice(-80),chat:[wasAtBottom,document.getElementById("chat-history").scrollTop,document.getElementById("chat-history").scrollHeight,document.getElementById("chat-history").clientHeight,document.getElementById("chat-down").className,document.getElementById("chat-history").lastElementChild.className]})').catch((x) => String(x))));
         if (process.env.SHOTS) for (const [i, p] of pages.entries()) await p.shot(join(process.env.SHOTS, one.name.replace(/\W+/g, '-') + '-' + i + '.png')).catch(() => {});
       }
       for (const p of pages) await p.close();
