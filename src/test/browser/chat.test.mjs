@@ -41,6 +41,82 @@ for (const [device, size] of [['desktop', [1440, 900]], ['phone', [390, 780, tru
   await p.until(idle + ' && document.getElementById("chat-history").innerText.includes("It is made.")');
 });
 
+// What the AI asks: the buttons that can be pressed now, and the state of each tool line
+const open = 'document.querySelectorAll(".patch-actions button, .question-block .question-actions button").length';
+const lines = 'Array.from(document.querySelectorAll("#chat-history .tool-call")).map((c) => c.className.replace("msg tool-call ", "")).join()';
+const device = async (t) =>
+{
+  const p = await t.page({ session: await t.aether.login(t.user, t.files, false) });
+  await p.goto(t.address('README.md'));
+  return p;
+};
+const QUESTION = { tool: 'askUser', args: { questions: [{ question: 'Which colour?', options: ['blue', 'red'] }] } };
+
+test('an approval waits on every device, also after a reload', async (t) =>
+{
+  const make = (n) => ({ tool: 'createFile', args: { path: n + '.md', content: 'text ' + n, explain: 'file ' + n } });
+  t.model.reply = (a, done) => done ? 'Both are made.' : ['Two files.', make('one'), make('two')];
+  const p = await t.open('README.md');
+  await ask(p, 'make two', 'vibe-coders');
+  await p.until(open + ' === 3');
+  await p.goto(t.address('README.md'));
+  const pages = [p, await t.open('README.md'), await device(t)];
+  for (const one of pages) await one.until(open + ' === 3');
+  // Nothing that arrives later takes the buttons away again
+  await sleep(1000);
+  for (const one of pages) same(await one.eval('[' + open + ', ' + lines + '].join()'), '3,running,running');
+  const approve = 'document.querySelector(".patch-actions .review-approve").click()';
+  await pages[2].eval(approve);
+  for (const one of pages) await one.until(lines + ' === "done,running" && ' + open + ' === 3');
+  await pages[1].eval(approve);
+  for (const one of pages)
+  {
+    await one.until(idle + ' && document.getElementById("chat-history").innerText.includes("Both are made.")');
+    same(await one.eval('[' + open + ', ' + lines + '].join()'), '0,done,done');
+  }
+  same(t.disk('one.md') + ', ' + t.disk('two.md'), 'text one, text two');
+});
+
+test('a page that comes later has the chat, the answer so far and the question of a command', async (t) =>
+{
+  const count = 'document.getElementById("chat-history").innerText.split("Sentence").length - 1';
+  t.model.reply = () => Array.from({ length: 40 }, (_, i) => ['Sentence ' + i + '. ', { wait: 100 }]).flat();
+  const p = await t.open('README.md');
+  await ask(p, 'tell me', 'co-writer');
+  await p.until(count + ' > 10');
+  const q = await device(t);
+  await q.until('document.getElementById("chat-history") && ' + count + ' > 20');
+  check(await q.eval('document.getElementById("chat-history").innerText.includes("Sentence 0.")'), 'the beginning is there');
+  for (const one of [p, q])
+  {
+    await one.until(idle);
+    same(await one.eval(count), 40, 'each sentence once');
+  }
+  // A command writes into the document and keeps out of the chat
+  let asked = 0;
+  t.model.reply = () => asked++ ? 'A paragraph.' : QUESTION;
+  await p.eval('sendChatMessage("", "gen-para", "Generate Paragraph")');
+  await p.until(open + ' === 1');
+  await p.goto(t.address('README.md'));
+  await p.until(open + ' === 1 && ' + count + ' === 40');
+  await sleep(1000);
+  same(await p.eval('[' + open + ', ' + count + '].join()'), '1,40');
+  await p.eval('document.querySelector(".question-block input").click();document.querySelector(".question-actions button").click()');
+  await p.until(idle + ' && editor.getValue().endsWith("A paragraph.")');
+});
+
+test('Stop closes an open question on every device', async (t) =>
+{
+  t.model.reply = () => QUESTION;
+  const p = await t.open('README.md');
+  await ask(p, 'ask me', 'vibe-coders');
+  await p.until(open + ' === 1');
+  const q = await device(t);
+  await q.until(open + ' === 1');
+  await p.eval('stopAiActivity()');
+  for (const one of [p, q]) await one.until(idle + ' && ' + open + ' === 0 && document.querySelector(".question-header").textContent.includes("Stopped")');
+});
+
 test('messages are drawn as Markdown', async (t) =>
 {
   const md = ['# Plan', '', '1. **Cache** the list in `app.js`', '2. Index', '   - on `minutes`', '', '| Recipe | Minutes |', '|---|---|', '| Soup | 30 |', '', '```python', 'def area(a, *args, **kwargs):', '    return a * args[0] * args[1]', '```', '', 'Use a <button> or <b>bold</b>, see [the docs](https://example.org/x), [app](src/app.js) and ![shot](https://evil.example/?q=secret).', '', '<img src=x onerror="window.__ran=1"> [bad](javascript:window.__ran=1)'].join('\n');

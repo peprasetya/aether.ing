@@ -128,7 +128,8 @@ public class AetherWebSocket
           System.out.println("AetherWebSocket: New chat session created.");
         } else if ("sync_history".equals(type))
         {
-          ing.aether.tools.ai.AgentWorker.syncChatHistory(httpSession);
+          if (ing.aether.tools.ai.run.RunManager.bringsChat(session)) ing.aether.tools.ai.AgentWorker.broadcastSessionList(httpSession);
+          else ing.aether.tools.ai.AgentWorker.syncChatHistory(httpSession);
         } else if ("stop".equals(type) || "cancel".equals(type))
         {
           ing.aether.tools.ai.run.AgentRun run = runId != null ? ing.aether.tools.ai.run.RunManager.getOwned(runId, issSubId) : ing.aether.tools.ai.run.RunManager.activeRunForSession(httpSession);

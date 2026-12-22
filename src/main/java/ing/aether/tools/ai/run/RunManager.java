@@ -30,7 +30,7 @@ public class RunManager
   private static volatile boolean shuttingDown = false;
 
   private static final Map<String, AgentRun> runs = new ConcurrentHashMap<>();
-  private static final Map<String, SynchronousQueue<Map<String, Object>>> decisionQueues = new ConcurrentHashMap<>();
+  private static final Map<String, BlockingQueue<Map<String, Object>>> decisionQueues = new ConcurrentHashMap<>();
   private static final Map<String, List<Map<String, Object>>> userIndexCache = new ConcurrentHashMap<>();
   private static final ScheduledExecutorService housekeeping = Executors.newSingleThreadScheduledExecutor(r ->
   {
@@ -49,6 +49,8 @@ public class RunManager
   private static final long EVICT_AFTER_MS = 30L * 60 * 1000;
   private static final long LOG_RETENTION_MS = 30L * 24 * 3600 * 1000;
   private static final int INDEX_SIZE = 30;
+  // Remembered at a socket: the run whose state it was given last
+  private static final String HAS_RUN = "aether.has-run";
   private static final String REGISTRY_FILE = "aether.runs.vibed";
   private static volatile boolean initialized = false;
 
@@ -475,10 +477,16 @@ public class RunManager
   {
     String requestId = UUID.randomUUID().toString();
     request.put("requestId", requestId);
-    SynchronousQueue<Map<String, Object>> q = new SynchronousQueue<>();
+    // Holds the answer when it comes before this thread gets to wait for it (see AgentWorker.permissionQueues)
+    BlockingQueue<Map<String, Object>> q = new ArrayBlockingQueue<>(1);
     decisionQueues.put(run.runId + "|" + requestId, q);
     emit(run.runId, request, true);
-    try { return q.take(); }
+    try
+    {
+      Map<String, Object> answer = q.take();
+      emit(run.runId, Map.of("type", "approval_resolved", "requestId", requestId), true);
+      return answer;
+    }
     finally { decisionQueues.remove(run.runId + "|" + requestId); }
   }
 
@@ -486,19 +494,8 @@ public class RunManager
   {
     AgentRun run = getOwned(runId, issSubId);
     if (run == null || requestId == null) return false;
-    SynchronousQueue<Map<String, Object>> q = decisionQueues.get(runId + "|" + requestId);
-    if (q == null) return false;
-    try
-    {
-      if (!q.offer(answer, 500, TimeUnit.MILLISECONDS)) return false;
-    }
-    catch (InterruptedException e)
-    {
-      Thread.currentThread().interrupt();
-      return false;
-    }
-    emit(runId, Map.of("type", "approval_resolved", "requestId", requestId), true);
-    return true;
+    BlockingQueue<Map<String, Object>> q = decisionQueues.remove(runId + "|" + requestId);
+    return q != null && q.offer(answer);
   }
 
   // ===== event routing =====
@@ -568,6 +565,17 @@ public class RunManager
     if (changed) broadcastRunUpdate(run);
   }
 
+  // The run was stopped while a question was open: no device offers to answer it any more
+  private static void closeCard(AgentRun run, Map<String, Object> open)
+  {
+    Map<String, Object> evt = new HashMap<>();
+    evt.put("type", "approval_resolved");
+    evt.put("stopped", true);
+    if (open.get("requestId") != null) evt.put("requestId", open.get("requestId"));
+    else evt.put("kind", "permission_request".equals(open.get("type")) ? "permission" : "question");
+    emit(run.runId, evt, true);
+  }
+
   public static void setState(AgentRun run, String state, String reason)
   {
     if (run.isTerminal() || shuttingDown) return;
@@ -579,7 +587,9 @@ public class RunManager
     broadcastRunUpdate(run);
     if (run.isTerminal())
     {
+      Map<String, Object> open = run.pendingRequest;
       run.pendingRequest = null;
+      if (open != null) closeCard(run, open);
       final AgentRun ended = run;
       AI_EXECUTOR.submit(() -> RunUndo.finish(ended));
       // Late background work (chat title, personality) still needs the user's providers for a moment
@@ -670,6 +680,16 @@ public class RunManager
     AetherWebSocket.sendRaw(socket, json.toJSON(view));
   }
 
+  // Whether a run works on the chat this socket shows. The socket then has the chat from the run's state, with what is
+  // open in it (an approval, a question), or gets it now. The history alone would wipe that, in every tab
+  public static boolean bringsChat(WebSocket socket)
+  {
+    AgentRun run = activeRunForSession(AetherWebSocket.httpSessionOf(socket));
+    if (run == null) return false;
+    if (!run.runId.equals(socket.getUserProperties().get(HAS_RUN))) attach(socket, null);
+    return true;
+  }
+
   public static void viewChanged(WebSession http)
   {
     if (http == null) return;
@@ -681,15 +701,13 @@ public class RunManager
   {
     RunSession rs = run.session;
     if (rs == null) return;
-    long from = run.historySeq;
-    if (run.includeHistory)
-    {
-      Map<String, Object> h = new HashMap<>();
-      h.put("type", "chat_history_update");
-      h.put("history", rs.getAttribute("chatHistory"));
-      AetherWebSocket.sendRaw(socket, json.toJSON(h));
-    }
-    else from = 0;
+    socket.getUserProperties().put(HAS_RUN, run.runId);
+    long from = run.includeHistory ? run.historySeq : 0;
+    Map<String, Object> h = new HashMap<>();
+    h.put("type", "chat_history_update");
+    // A command that keeps out of the chat does not have it: then it is the one this browser shows
+    h.put("history", (run.includeHistory ? rs : AetherWebSocket.httpSessionOf(socket)).getAttribute("chatHistory"));
+    AetherWebSocket.sendRaw(socket, json.toJSON(h));
     Object todos = rs.getAttribute("todoList");
     Map<String, Object> t = new HashMap<>();
     t.put("type", "todo_update");

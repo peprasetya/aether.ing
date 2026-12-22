@@ -54,11 +54,12 @@ public class AgentWorker
   // Track the active response stream per session ID; interrupt alone cannot unblock a socket read
   private static final Map<String, InputStream> activeAiStreams = new ConcurrentHashMap<>();
   
-  // Wait queues for tool permissions; answer is {Boolean granted, String reason}
-  private static final Map<String, SynchronousQueue<Object[]>> permissionQueues = new ConcurrentHashMap<>();
+  // Where a tool call finds the user's answer, {Boolean granted, String reason, Boolean always}. Each queue holds one:
+  // the answer may come before the call gets to wait for it, while another device is still being sent the question
+  private static final Map<String, BlockingQueue<Object[]>> permissionQueues = new ConcurrentHashMap<>();
 
   // Wait queues for askUser tool answers; answer is the raw answers array sent by the client
-  private static final Map<String, SynchronousQueue<Object>> questionQueues = new ConcurrentHashMap<>();
+  private static final Map<String, BlockingQueue<Object>> questionQueues = new ConcurrentHashMap<>();
 
   // Guard against runaway tool loops: total LLM rounds per user turn (main and sub-agent turns share the budget)
   private static final Map<String, Integer> activeAiRounds = new ConcurrentHashMap<>();
@@ -101,39 +102,18 @@ public class AgentWorker
     return handlePermission(httpSessionId, granted, null, false);
   }
 
-  // Any device of the owner may answer; the first answer wins and every device drops its card
+  // Any device of the owner may answer; the first answer wins, it takes the question away. The call that asked then
+  // has every device drop its card
   public static boolean handlePermission(String httpSessionId, boolean granted, String reason, boolean always)
   {
-    SynchronousQueue<Object[]> queue = permissionQueues.get(httpSessionId);
-    if (queue == null) return false;
-    // Bounded offer: put() would block this WebSocket thread forever if the waiting AI thread is already gone
-    try
-    {
-      if (!queue.offer(new Object[] { granted, reason, always }, 500, TimeUnit.MILLISECONDS))
-      {
-        System.out.println("AgentWorker: Permission answer dropped, no waiting tool call for session " + httpSessionId);
-        return false;
-      }
-    } catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
-    AetherWebSocket.sendToSession(httpSessionId, Map.of("type", "approval_resolved", "kind", "permission", "granted", granted));
-    return true;
+    BlockingQueue<Object[]> queue = permissionQueues.remove(httpSessionId);
+    return queue != null && queue.offer(new Object[] { granted, reason, always });
   }
 
   public static boolean handleQuestionAnswers(String httpSessionId, Object answers)
   {
-    SynchronousQueue<Object> queue = questionQueues.get(httpSessionId);
-    if (queue == null) return false;
-    // Bounded offer: put() would block this WebSocket thread forever if the waiting AI thread is already gone
-    try
-    {
-      if (!queue.offer(answers != null ? answers : new Object[0], 500, TimeUnit.MILLISECONDS))
-      {
-        System.out.println("AgentWorker: Question answers dropped, no waiting tool call for session " + httpSessionId);
-        return false;
-      }
-    } catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
-    AetherWebSocket.sendToSession(httpSessionId, Map.of("type", "approval_resolved", "kind", "question"));
-    return true;
+    BlockingQueue<Object> queue = questionQueues.remove(httpSessionId);
+    return queue != null && queue.offer(answers != null ? answers : new Object[0]);
   }
 
   // Resolves "agentId" or "agentId:commandId" to its agent definition
@@ -2770,7 +2750,7 @@ public class AgentWorker
         if (RunPolicy.ASK.equals(decision))
         {
           // Register the queue BEFORE asking the UI, so an instant answer cannot be lost
-          SynchronousQueue<Object[]> queue = new SynchronousQueue<>();
+          BlockingQueue<Object[]> queue = new ArrayBlockingQueue<>(1);
           permissionQueues.put(httpSessionId, queue);
 
           Map<String, Object> req = new HashMap<>();
@@ -2786,6 +2766,7 @@ public class AgentWorker
 
           try {
             Object[] answer = queue.take(); // Blocks until UI responds (a parked virtual thread in a run)
+            AetherWebSocket.sendToSession(httpSessionId, Map.of("type", "approval_resolved", "kind", "permission", "granted", Boolean.TRUE.equals(answer[0])));
             // "Always allow for this run": later calls of the same tool skip the prompt
             AgentRun permRun = RunManager.get(httpSessionId);
             if (permRun != null && Boolean.TRUE.equals(answer[0]) && answer.length > 2 && Boolean.TRUE.equals(answer[2])) permRun.alwaysAllow.add(name);
@@ -2796,7 +2777,7 @@ public class AgentWorker
               throw new Exception("Rejected by user.");
             }
           } finally {
-            permissionQueues.remove(httpSessionId);
+            permissionQueues.remove(httpSessionId, queue);
             // Answered (or aborted): drop the buffered card so reconnects don't replay a stale approval
             AetherWebSocket.removeBufferedType(httpSessionId, "permission_request");
           }
@@ -2805,7 +2786,7 @@ public class AgentWorker
         if ("askUser".equals(name))
         {
           // Same blocking round-trip as permissions: register the queue BEFORE asking the UI, so an instant answer cannot be lost
-          SynchronousQueue<Object> queue = new SynchronousQueue<>();
+          BlockingQueue<Object> queue = new ArrayBlockingQueue<>(1);
           questionQueues.put(httpSessionId, queue);
 
           Map<String, Object> req = new HashMap<>();
@@ -2816,10 +2797,11 @@ public class AgentWorker
           try
           {
             Object answers = queue.take(); // Blocks until the user submits the answer form
+            AetherWebSocket.sendToSession(httpSessionId, Map.of("type", "approval_resolved", "kind", "question"));
             result = formatQuestionAnswers(answers);
           } finally
           {
-            questionQueues.remove(httpSessionId);
+            questionQueues.remove(httpSessionId, queue);
             // Answered (or aborted): drop the buffered card so reconnects don't replay a stale question
             AetherWebSocket.removeBufferedType(httpSessionId, "user_question");
           }

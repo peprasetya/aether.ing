@@ -3950,7 +3950,7 @@ function onApprovalResolved(data)
   if (data.requestId)
   {
     var blocks = document.querySelectorAll('.decision-block[data-request-id="' + data.requestId + '"]');
-    for (var i = 0; i < blocks.length; i++) if (blocks[i].querySelector('.question-actions')) freezeDecision(blocks[i], '✅ Answered');
+    for (var i = 0; i < blocks.length; i++) if (blocks[i].querySelector('.question-actions')) freezeDecision(blocks[i], data.stopped ? '⏹️ Stopped' : '✅ Answered');
     return;
   }
   if (data.kind === 'permission')
@@ -3965,7 +3965,7 @@ function onApprovalResolved(data)
       if (!acts) continue;
       acts.remove();
       var header = patches[j].querySelector('.patch-header');
-      if (header) header.textContent = (data.granted ? '✅ Approved — ' : '❌ Rejected — ') + header.textContent;
+      if (header) header.textContent = (data.granted ? '✅ Approved — ' : data.stopped ? '⏹️ Stopped — ' : '❌ Rejected — ') + header.textContent;
     }
   }
   else if (data.kind === 'question')
@@ -3979,7 +3979,7 @@ function onApprovalResolved(data)
       var inputs = qs[k].querySelectorAll('input, button');
       for (var m = 0; m < inputs.length; m++) inputs[m].disabled = true;
       var qh = qs[k].querySelector('.question-header');
-      if (qh) qh.textContent = '✅ Answered';
+      if (qh) qh.textContent = data.stopped ? '⏹️ Stopped' : '✅ Answered';
     }
   }
 }
@@ -4683,6 +4683,7 @@ function onAIWsMessage(event)
   if (data.type === 'run_attach')
   {
     runCursors[data.runId] = data.fromSeq;
+    if (data.fromSeq) expectToolCalls(data.runId);
     return;
   }
   if (data.type === 'user_message')
@@ -4811,7 +4812,7 @@ function onAIWsMessage(event)
   } else if (data.type === 'tool_call')
   {
     removeToolProgress();
-    appendToolCall(data.tool, data.args, data.log, data.sub);
+    appendToolCall(data.tool, data.args, data.log, data.sub, data.runId);
   } else if (data.type === 'tool_result')
   {
     removeToolProgress();
@@ -5191,12 +5192,28 @@ function toolDetails(args)
   }).join('\n');
 }
 
+// The history just drawn has every call of the turn at work, also those the run has yet to announce: the
+// announcement then takes the card that is there
+function expectToolCalls(runId)
+{
+  const history = document.getElementById('chat-history');
+  let card = history ? history.lastElementChild : null;
+  for (; card && card.classList.contains('tool-call'); card = card.previousElementSibling) if (card.classList.contains('running')) card.dataset.run = runId;
+}
+
 // What the AI wrote (a file's content, a path, a command) and what a tool answered (a web page, an MCP server) is
 // shown as text, never read as markup
-function appendToolCall(name, args, log, sub)
+function appendToolCall(name, args, log, sub, runId)
 {
   const history = document.getElementById('chat-history');
   if (!history) return null;
+  const drawn = runId && !sub && Array.from(history.querySelectorAll('.tool-call.running')).find(function(c) { return c.dataset.run === runId && c.dataset.tool === name; });
+  if (drawn)
+  {
+    delete drawn.dataset.run;
+    drawn.querySelector('.tool-title').textContent = log || name;
+    return drawn;
+  }
   const card = document.createElement('div');
   card.className = 'msg tool-call running' + (sub ? ' sub-tool' : '');
   card.dataset.tool = name;
@@ -6702,8 +6719,11 @@ function appendSummaryCard(text)
 {
   const history = document.getElementById('chat-history');
   if (!history) return;
+  // After a reload the history has it already when the run tells it once more
+  if (Array.from(history.querySelectorAll('.summary-card')).some(function(c) { return c.summary === text; })) return;
   const card = document.createElement('div');
   card.className = 'msg summary-card';
+  card.summary = text;
   const head = document.createElement('button');
   head.type = 'button';
   head.className = 'link-btn';
