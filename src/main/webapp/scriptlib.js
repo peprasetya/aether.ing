@@ -614,9 +614,21 @@ function initEditor() {
     autocapitalize: true,
     extraKeys: {
       "Ctrl-Space": "autocomplete",
-      "Tab": handleTabKey
+      "Tab": handleTabKey,
+      "Shift-Tab": "indentLess",
+      "Esc": function() { tabLeaves = true; },
+      "Enter": function(cm) { return /markdown/.test(cm.getMode().name) ? cm.execCommand('newlineAndIndentContinueMarkdownList') : CodeMirror.Pass; },
+      "Ctrl-/": "toggleComment",
+      "Cmd-/": "toggleComment"
     }
   });
+  editor.on('cursorActivity', updateCursorPlace);
+  editor.on('keydown', function(cm, e)
+  {
+    if (e.key === 'Tab' && tabLeaves) e.codemirrorIgnore = true; // the browser moves on to the next field
+    else if (e.key !== 'Escape' && e.key !== 'Shift') tabLeaves = false;
+  });
+  editor.on('focus', function() { tabLeaves = false; });
   editor.on('change', triggerAutoSave);
   editor.on('change', scheduleMarkdownRender);
   editor.on('cursorActivity', updateSelectionPreview);
@@ -651,13 +663,18 @@ function clearEditorSelection() {
   updateSelectionPreview();
 }
 
+// Escape, then Tab, leaves the editor: without that nobody working by keyboard would ever get out of it
+let tabLeaves = false;
+
 function handleTabKey(cm) {
   if (cm.state.currentGhostText && ghostMarker) {
     const cursor = cm.getCursor();
     cm.replaceRange(cm.state.currentGhostText, cursor);
     clearGhostText();
+  } else if (cm.getSelection().indexOf('\n') >= 0 || (!cm.getOption('lineNumbers') && /^\s*([-*+]|\d+\.)\s/.test(cm.getLine(cm.getCursor().line)))) {
+    cm.execCommand('indentMore');
   } else {
-    return CodeMirror.Pass;
+    cm.execCommand(cm.getOption('indentWithTabs') ? 'insertTab' : 'insertSoftTab');
   }
 }
 
@@ -1163,6 +1180,7 @@ function openFile(url, name, after)
   currentFileUrl = url;
   window.openedFile = url;
   hideDocBar();
+  closeFindBar();
   setSaveStatus('');
   setFileName(name || pathName(url), true);
   updateActionButtons();
@@ -2095,16 +2113,13 @@ function viewForFile(filename) {
 function isSupportedFile(filename) {
   if (!filename) return false;
   if (isViewerFile(filename)) return true;
-  const supportedExtensions = [
-    'py', 'java', 'js', 'ts', 'jsx', 'tsx', 'css', 'scss', 'less', 'html', 'htm', 'jsp', 'php', 'asp', 'aspx',
-    'sh', 'bat', 'c', 'cpp', 'h', 'hpp', 'cs', 'go', 'rs', 'rb', 'pl', 'pm', 'csv', 'json', 'xml', 'txt', 'md', 'markdown',
-    'sql', 'yaml', 'yml', 'properties', 'conf', 'ini', 'gradle', 'dockerfile', 'gitignore', 'env'
-  ];
+  if (languageKey(filename)) return true;
   const lastDot = filename.lastIndexOf('.');
-  if (lastDot === -1) return true; // Files without extension are treated as text/supported
-  const ext = filename.substring(lastDot + 1).toLowerCase();
-  return supportedExtensions.includes(ext);
+  // Whatever is not known to be something else may be text: the server looks into it and says so when it is not
+  return lastDot === -1 || !BINARY_EXTENSIONS.has(filename.substring(lastDot + 1).toLowerCase());
 }
+
+const BINARY_EXTENSIONS = new Set(['zip', 'gz', 'tgz', 'bz2', 'xz', 'zst', '7z', 'rar', 'tar', 'jar', 'war', 'ear', 'class', 'exe', 'msi', 'dll', 'so', 'dylib', 'a', 'o', 'bin', 'iso', 'img', 'dmg', 'pkg', 'deb', 'rpm', 'apk', 'aab', 'ipa', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'epub', 'mobi', 'ttf', 'otf', 'woff', 'woff2', 'eot', 'psd', 'ai', 'indd', 'sketch', 'fig', 'xcf', 'tif', 'tiff', 'heic', 'heif', 'raw', 'cr2', 'nef', 'arw', 'dng', 'mkv', 'avi', 'wmv', 'flv', 'mpg', 'mpeg', 'mts', 'm2ts', 'wma', 'aiff', 'mid', 'blend', 'fbx', 'stl', '3ds', 'max', 'gltf', 'usdz', 'db', 'sqlite', 'sqlite3', 'mdb', 'pyc', 'wasm', 'safetensors', 'gguf', 'onnx', 'pt', 'ckpt', 'npy', 'npz', 'parquet', 'keystore', 'jks', 'p12', 'pfx']);
 
 function treeItemClick(event) {
   event.stopPropagation();
@@ -2451,35 +2466,352 @@ function showDialog(url, data) {
   dialog.showModal();
   makeRequest(url, data, false);
 }
-// How a file is edited: its language, and whether it is code or prose
+// ----- Languages -----
+// Extension (or whole name) to CodeMirror mode. Modes the page does not start with are in languages.js, fetched when
+// one of them is first needed. "prose" is written text: wrapped, spell-checked, without line numbers
+const EDITOR_LANGUAGES = {
+  js: 'javascript', mjs: 'javascript', cjs: 'javascript', ts: 'text/typescript', mts: 'text/typescript', cts: 'text/typescript',
+  jsx: 'text/jsx', tsx: 'text/typescript-jsx', json: 'application/json', jsonl: 'application/json', ndjson: 'application/json',
+  jsonc: 'application/json', json5: 'application/json', webmanifest: 'application/json', map: 'application/json',
+  html: 'text/html', htm: 'text/html', xhtml: 'text/html', vue: 'text/html', svelte: 'text/html', astro: 'text/html',
+  jsp: 'application/x-jsp', asp: 'application/x-aspx', aspx: 'application/x-aspx', ejs: 'application/x-ejs', erb: 'application/x-erb', php: 'application/x-httpd-php',
+  css: 'text/css', scss: 'text/x-scss', less: 'text/x-less', sass: 'text/x-sass', styl: 'text/x-styl',
+  xml: 'application/xml', xsd: 'application/xml', xsl: 'application/xml', xslt: 'application/xml', wsdl: 'application/xml', rss: 'application/xml', plist: 'application/xml', pom: 'application/xml', csproj: 'application/xml', kml: 'application/xml', gpx: 'application/xml',
+  py: 'text/x-python', pyw: 'text/x-python', pyi: 'text/x-python', java: 'text/x-java', kt: 'text/x-kotlin', kts: 'text/x-kotlin', scala: 'text/x-scala', groovy: 'text/x-groovy', gradle: 'text/x-groovy', jenkinsfile: 'text/x-groovy',
+  c: 'text/x-csrc', h: 'text/x-chdr', cpp: 'text/x-c++src', cc: 'text/x-c++src', cxx: 'text/x-c++src', hpp: 'text/x-c++hdr', hh: 'text/x-c++hdr', ino: 'text/x-c++src', cs: 'text/x-csharp', m: 'text/x-objectivec', mm: 'text/x-objectivec', glsl: 'x-shader/x-fragment', frag: 'x-shader/x-fragment', vert: 'x-shader/x-vertex',
+  go: 'text/x-go', rs: 'text/x-rustsrc', swift: 'text/x-swift', dart: 'application/dart', d: 'text/x-d', zig: 'text/x-csrc',
+  rb: 'text/x-ruby', gemfile: 'text/x-ruby', rakefile: 'text/x-ruby', pl: 'text/x-perl', pm: 'text/x-perl', lua: 'text/x-lua', r: 'text/x-rsrc', jl: 'text/x-julia', cr: 'text/x-crystal',
+  hs: 'text/x-haskell', ml: 'text/x-ocaml', mli: 'text/x-ocaml', fs: 'text/x-fsharp', fsx: 'text/x-fsharp', clj: 'text/x-clojure', cljs: 'text/x-clojure', edn: 'text/x-clojure', erl: 'text/x-erlang', elm: 'text/x-elm', lisp: 'text/x-common-lisp', el: 'text/x-common-lisp', scm: 'text/x-scheme', rkt: 'text/x-scheme',
+  sh: 'text/x-sh', bash: 'text/x-sh', zsh: 'text/x-sh', fish: 'text/x-sh', ps1: 'application/x-powershell', psm1: 'application/x-powershell', bat: 'text/plain', cmd: 'text/plain', tcl: 'text/x-tcl', awk: 'text/plain', makefile: 'text/plain', mk: 'text/plain', cmake: 'text/x-cmake', 'cmakelists.txt': 'text/x-cmake',
+  sql: 'text/x-sql', yaml: 'text/x-yaml', yml: 'text/x-yaml', toml: 'text/x-toml', ini: 'text/x-properties', cfg: 'text/x-properties', conf: 'text/x-properties', properties: 'text/x-properties', env: 'text/x-properties', editorconfig: 'text/x-properties', npmrc: 'text/x-properties', service: 'text/x-properties', desktop: 'text/x-properties',
+  gitignore: 'text/x-sh', gitattributes: 'text/x-sh', gitmodules: 'text/x-properties', dockerignore: 'text/x-sh', htaccess: 'text/x-nginx-conf', dockerfile: 'text/x-dockerfile', 'nginx.conf': 'text/x-nginx-conf', caddyfile: 'text/x-nginx-conf',
+  proto: 'text/x-protobuf', graphql: 'text/plain', gql: 'text/plain', tf: 'text/x-ruby', hcl: 'text/x-ruby', nix: 'text/plain', prisma: 'text/plain', sol: 'text/javascript',
+  vb: 'text/x-vb', vbs: 'text/x-vb', pas: 'text/x-pascal', f90: 'text/x-fortran', f: 'text/x-fortran', asm: 'text/x-gas', s: 'text/x-gas', v: 'text/x-verilog', sv: 'text/x-systemverilog', vhd: 'text/x-vhdl', vhdl: 'text/x-vhdl', hx: 'text/x-haxe', pp: 'text/x-puppet', nsi: 'text/x-nsis',
+  j2: 'text/jinja2', jinja: 'text/jinja2', twig: 'text/x-twig', hbs: 'text/x-handlebars-template', mustache: 'text/x-handlebars-template', vm: 'text/velocity', tpl: 'text/x-smarty', pug: 'text/x-pug', coffee: 'text/x-coffeescript', http: 'message/http',
+  tex: 'text/x-stex', sty: 'text/x-stex', bib: 'text/x-stex', csv: 'text/plain', tsv: 'text/plain', log: 'text/plain', diff: 'text/x-diff', patch: 'text/x-diff', lock: 'text/plain', srt: 'text/plain', vtt: 'text/plain', ass: 'text/plain',
+  md: 'prose', markdown: 'prose', mdx: 'prose', txt: 'prose', text: 'prose', rst: 'prose', adoc: 'prose', license: 'prose', readme: 'prose', notice: 'prose', authors: 'prose', changelog: 'prose'
+};
+const FOUR_SPACES = /^(py|pyw|pyi|java|kt|kts|rs|cs|php|swift|c|h|cpp|cc|cxx|hpp|hh|m|mm|sql|sh|bash|ps1)$/;
+let languagesLoading = null;
+
+function languageKey(name)
+{
+  const file = (name || '').toLowerCase();
+  if (EDITOR_LANGUAGES[file]) return file;
+  if (/^(dockerfile|makefile|jenkinsfile)[.-]/.test(file)) return file.split(/[.-]/)[0];
+  const ext = file.indexOf('.') < 0 ? '' : file.substring(file.lastIndexOf('.') + 1);
+  return EDITOR_LANGUAGES[ext] ? ext : null;
+}
+
+function loadLanguages(done)
+{
+  if (!languagesLoading) languagesLoading = loadLibrary('languages.js');
+  languagesLoading.then(done, function() { languagesLoading = null; });
+}
+
+// A script of /resources/lib that the page does not start with
+function loadLibrary(file)
+{
+  return new Promise(function(ok, bad)
+  {
+    const script = document.createElement('script');
+    script.src = '/resources/lib/' + file;
+    script.onload = ok;
+    script.onerror = bad;
+    document.head.appendChild(script);
+  });
+}
+
+function knownMode(mime)
+{
+  const mode = CodeMirror.resolveMode(mime);
+  return mode && mode.name && mode.name !== 'null' && CodeMirror.modes[mode.name] ? mode : null;
+}
+
+// How the file is indented already; null when it does not tell
+function detectIndent(text)
+{
+  const steps = {};
+  let tabs = 0, spaces = 0, last = 0;
+  text.substring(0, 60000).split('\n').forEach(function(line)
+  {
+    if (!line.trim() || /^\s*[*#\/]/.test(line)) return;
+    if (line.charAt(0) === '\t')
+    {
+      tabs++;
+      return;
+    }
+    const n = /^ */.exec(line)[0].length;
+    if (n) spaces++;
+    const step = Math.abs(n - last);
+    if (step > 1 && step <= 8) steps[step] = (steps[step] || 0) + 1;
+    last = n;
+  });
+  if (tabs > spaces) return { tabs: true, size: 4 };
+  const best = Object.keys(steps).sort(function(a, b) { return steps[b] - steps[a]; })[0];
+  return best ? { tabs: false, size: Number(best) } : null;
+}
+
+// How a file is edited: its language, its indentation, and whether it is code or prose
 function setEditorLanguage(name)
 {
-  const filename = (name || '').toLowerCase();
-  let mode = 'markdown';
-  let isCoding = true;
-  if (filename.endsWith('.py')) mode = 'python';
-  else if (filename.endsWith('.java')) mode = 'text/x-java';
-  else if (filename.endsWith('.js')) mode = 'javascript';
-  else if (filename.endsWith('.css')) mode = 'css';
-  else if (/\.(html|htm|jsp|php|asp|aspx)$/.test(filename)) mode = 'htmlmixed';
-  else if (filename.endsWith('.sh')) mode = 'shell';
-  else if (filename.endsWith('.c') || filename.endsWith('.cpp')) mode = 'text/x-csrc';
-  else if (filename.endsWith('.csv')) mode = 'text/plain';
-  else if (filename.endsWith('.json')) mode = { name: 'javascript', json: true };
-  else if (filename.endsWith('.xml')) mode = 'xml';
-  else isCoding = false;
-
-  editor.setOption('mode', mode);
-  editor.setOption('lineNumbers', isCoding);
-  editor.setOption('lineWrapping', !isCoding);
+  const key = languageKey(name);
+  // A name without an extension is a note more often than not; an unknown extension is some kind of data
+  const prose = key ? EDITOR_LANGUAGES[key] === 'prose' : (name || '').indexOf('.') < 0;
+  const mime = prose ? 'text/x-markdown' : key ? EDITOR_LANGUAGES[key] : 'text/plain';
+  const markup = /html|xml|jsp|aspx|php/.test(mime);
+  const apply = function() { editor.setOption('mode', knownMode(mime) || 'text/plain'); };
+  apply();
+  if (mime !== 'text/plain' && !knownMode(mime)) loadLanguages(function() { if (openDoc && pathName(openDoc.url) === name) apply(); });
+  editor.setOption('lineNumbers', !prose);
+  editor.setOption('lineWrapping', prose);
   // Prose gets the phone keyboard's word suggestions, autocorrect and capitals; CodeMirror turns all three
   // off by default, and iOS then inserts only the first letter of a chosen suggestion. Code keeps them off
-  editor.setOption('spellcheck', !isCoding);
-  editor.setOption('autocorrect', !isCoding);
-  editor.setOption('autocapitalize', !isCoding);
-  editor.setOption('indentUnit', 2);
-  editor.setOption('tabSize', 2);
+  editor.setOption('spellcheck', prose);
+  editor.setOption('autocorrect', prose);
+  editor.setOption('autocapitalize', prose);
+  editor.setOption('matchBrackets', !prose);
+  editor.setOption('autoCloseBrackets', !prose);
+  editor.setOption('styleActiveLine', !prose);
+  editor.setOption('autoCloseTags', markup);
+  editor.setOption('matchTags', markup ? { bothTags: true } : false);
+  const makefile = key === 'makefile' || key === 'mk' || key === 'go';
+  const indent = (openDoc ? detectIndent(openDoc.base) : null) || { tabs: makefile, size: makefile || FOUR_SPACES.test(key || '') ? 4 : 2 };
+  editor.setOption('indentWithTabs', indent.tabs || key === 'makefile');
+  editor.setOption('indentUnit', indent.size);
+  editor.setOption('tabSize', indent.tabs ? 4 : indent.size);
+  updateCursorPlace();
 }
+
+// The line and column, and what is unusual about the file, in the header of the editor
+function updateCursorPlace()
+{
+  const el = document.getElementById('edit-label');
+  if (!el || !editor) return;
+  if (!openDoc)
+  {
+    el.textContent = '';
+    return;
+  }
+  const c = editor.getCursor();
+  el.textContent = 'Ln ' + (c.line + 1) + ', Col ' + (c.ch + 1) + (openDoc.eol === '\r\n' ? ' · CRLF' : '') + (openDoc.charset !== 'UTF-8' ? ' · ' + openDoc.charset : '');
+}
+
+// ----- Find, replace and go to line -----
+const FIND_LIMIT = 20000;
+let findOverlay = null;
+let findMatches = [];
+
+function editorOnScreen()
+{
+  const box = document.getElementById('editor-container');
+  return !!(editor && openDoc && box && !box.classList.contains('hidden'));
+}
+
+function openFindBar(what)
+{
+  const bar = document.getElementById('find-bar');
+  const input = document.getElementById('find-text');
+  if (!bar || !input || !editorOnScreen()) return false;
+  bar.classList.remove('hidden');
+  document.getElementById('find-replace-row').classList.toggle('hidden', what !== 'replace' && document.getElementById('find-replace-row').classList.contains('hidden'));
+  const chosen = editor.getSelection();
+  if (what === 'line') input.value = ':';
+  else if (chosen && chosen.indexOf('\n') < 0) input.value = chosen;
+  else if (input.value.charAt(0) === ':') input.value = '';
+  input.focus();
+  if (what !== 'line') input.select();
+  findInText(false);
+  return true;
+}
+
+function closeFindBar()
+{
+  const bar = document.getElementById('find-bar');
+  if (!bar || bar.classList.contains('hidden')) return;
+  bar.classList.add('hidden');
+  if (findOverlay && editor) editor.removeOverlay(findOverlay);
+  findOverlay = null;
+  if (editorOnScreen()) editor.focus();
+}
+
+// The search as a pattern, or null while there is nothing to look for or the pattern is not finished
+function findPattern()
+{
+  const text = document.getElementById('find-text').value;
+  const regex = document.getElementById('find-regex').checked;
+  if (!text || (!regex && text.charAt(0) === ':' && /^:\d*$/.test(text))) return null;
+  try { return new RegExp(regex ? text : text.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&'), 'gm' + (document.getElementById('find-case').checked ? '' : 'i')); } catch (e) { return null; }
+}
+
+// Marks every match and goes to the first one from the cursor on (move), or only counts them
+function findInText(move)
+{
+  const count = document.getElementById('find-count');
+  const text = document.getElementById('find-text').value;
+  if (findOverlay) editor.removeOverlay(findOverlay);
+  findOverlay = null;
+  findMatches = [];
+  const line = /^:(\d+)$/.exec(text);
+  if (line && !document.getElementById('find-regex').checked)
+  {
+    const n = Math.min(Number(line[1]), editor.lineCount()) - 1;
+    editor.setCursor(Math.max(0, n), 0);
+    editor.scrollIntoView({ line: Math.max(0, n), ch: 0 }, 120);
+    count.textContent = 'line';
+    return;
+  }
+  const pattern = findPattern();
+  if (!pattern)
+  {
+    count.textContent = text && text.charAt(0) !== ':' ? 'not a pattern' : '';
+    return;
+  }
+  const value = editor.getValue();
+  for (let m = pattern.exec(value); m && findMatches.length < FIND_LIMIT; m = pattern.exec(value))
+  {
+    if (m[0]) findMatches.push(m);
+    else pattern.lastIndex++;
+  }
+  findOverlay = { token: function(stream)
+  {
+    pattern.lastIndex = stream.pos;
+    const m = pattern.exec(stream.string);
+    if (m && m.index === stream.pos)
+    {
+      stream.pos += m[0].length || 1;
+      return m[0] ? 'searching' : null;
+    }
+    if (m) stream.pos = m.index;
+    else stream.skipToEnd();
+  } };
+  editor.addOverlay(findOverlay);
+  if (move) findStep(0);
+  else showFindCount();
+}
+
+function currentMatch()
+{
+  const from = editor.indexFromPos(editor.getCursor('from')), to = editor.indexFromPos(editor.getCursor('to'));
+  return findMatches.findIndex(function(m) { return m.index === from && m.index + m[0].length === to; });
+}
+
+function showFindCount()
+{
+  const at = currentMatch();
+  document.getElementById('find-count').textContent = !findMatches.length ? 'no match' : (at >= 0 ? (at + 1) + ' of ' : '') + findMatches.length + (findMatches.length === FIND_LIMIT ? '+' : '');
+}
+
+// step 1: the next match, -1: the one before, 0: the first from the start of the selection on
+function findStep(step)
+{
+  if (!findMatches.length) return showFindCount();
+  const from = editor.indexFromPos(editor.getCursor('from')), to = editor.indexFromPos(editor.getCursor('to'));
+  let at;
+  if (step < 0)
+  {
+    at = findMatches.length - 1;
+    while (at >= 0 && findMatches[at].index + findMatches[at][0].length > from) at--;
+    if (at < 0) at = findMatches.length - 1;
+  }
+  else
+  {
+    const start = step === 0 || currentMatch() < 0 ? from : to;
+    at = findMatches.findIndex(function(m) { return m.index >= start; });
+    if (at < 0) at = 0;
+  }
+  const m = findMatches[at];
+  editor.setSelection(editor.posFromIndex(m.index), editor.posFromIndex(m.index + m[0].length), { scroll: false });
+  editor.scrollIntoView({ from: editor.getCursor('from'), to: editor.getCursor('to') }, 80);
+  showFindCount();
+}
+
+// $1 and $& stand for what was found, as everywhere, but only when the search is a pattern
+function replacementFor(m)
+{
+  const text = document.getElementById('replace-text').value;
+  if (!document.getElementById('find-regex').checked) return text;
+  return text.replace(/\$(\$|&|\d)/g, function(all, what) { return what === '$' ? '$' : what === '&' ? m[0] : m[Number(what)] === undefined ? '' : m[Number(what)]; });
+}
+
+function replaceMatch(all)
+{
+  if (!findMatches.length || pendingEditReview) return;
+  if (all)
+  {
+    const n = findMatches.length;
+    editor.operation(function()
+    {
+      // From the last one backwards, so the earlier positions stay right; one step for undo
+      for (let i = findMatches.length - 1; i >= 0; i--)
+      {
+        const m = findMatches[i];
+        editor.replaceRange(replacementFor(m), editor.posFromIndex(m.index), editor.posFromIndex(m.index + m[0].length));
+      }
+    });
+    showNotification(n + (n === 1 ? ' match replaced' : ' matches replaced'));
+    findInText(false);
+    return;
+  }
+  const at = currentMatch();
+  if (at < 0) return findStep(0);
+  const m = findMatches[at];
+  const text = replacementFor(m);
+  editor.replaceRange(text, editor.posFromIndex(m.index), editor.posFromIndex(m.index + m[0].length));
+  editor.setCursor(editor.posFromIndex(m.index + text.length));
+  findInText(true);
+}
+
+document.addEventListener('DOMContentLoaded', function()
+{
+  const bar = document.getElementById('find-bar');
+  if (!bar) return;
+  let timer = null;
+  document.getElementById('find-text').addEventListener('input', function()
+  {
+    clearTimeout(timer);
+    timer = setTimeout(function() { if (editorOnScreen()) findInText(true); }, 120);
+  });
+  ['find-case', 'find-regex'].forEach(function(id) { document.getElementById(id).addEventListener('change', function() { findInText(true); }); });
+  bar.addEventListener('keydown', function(e)
+  {
+    if (e.key === 'Escape') closeFindBar();
+    else if (e.key === 'Enter' && e.target.id === 'find-text')
+    {
+      if (/^:/.test(e.target.value)) closeFindBar();
+      else findStep(e.shiftKey ? -1 : 1);
+    }
+    else if (e.key === 'Enter' && e.target.id === 'replace-text') replaceMatch(false);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  });
+});
+
+// Keys that work wherever the cursor is. The browser's own find stays for pages that are no text in the editor
+document.addEventListener('keydown', function(e)
+{
+  const ctrl = (e.ctrlKey || e.metaKey) && !e.altKey;
+  const key = e.key.toLowerCase();
+  let done = false;
+  if (ctrl && !e.shiftKey && key === 's')
+  {
+    if (openDoc) autoSave();
+    else flushImageSave();
+    done = true;
+  }
+  else if (ctrl && !e.shiftKey && key === 'f') done = openFindBar('find');
+  else if (ctrl && !e.shiftKey && key === 'h') done = openFindBar('replace');
+  else if (ctrl && !e.shiftKey && key === 'g') done = openFindBar('line');
+  else if (e.key === 'F3' && editorOnScreen() && findMatches.length)
+  {
+    findStep(e.shiftKey ? -1 : 1);
+    done = true;
+  }
+  if (!done) return;
+  e.preventDefault();
+  e.stopPropagation();
+}, true);
 
 // Whether an address part (still encoded) names one of the user's storages
 function isStorageName(part)
@@ -5449,9 +5781,14 @@ function toggleTerminal()
 function initTerminal()
 {
   var body = document.getElementById('term-body');
-  if (!body || typeof Terminal === 'undefined')
+  if (!body) return;
+  if (typeof Terminal === 'undefined')
   {
-    showNotification('Terminal library not loaded.', 5000);
+    var style = document.createElement('link');
+    style.rel = 'stylesheet';
+    style.href = '/resources/lib/terminal.css';
+    document.head.appendChild(style);
+    loadLibrary('terminal.js').then(function() { if (!term) initTerminal(); }, function() { showNotification('The terminal could not be loaded.', 5000); });
     return;
   }
   term = new Terminal({ fontSize: 13, cursorBlink: true, theme: { background: '#1e1e1e' } });
@@ -6703,8 +7040,7 @@ document.addEventListener('DOMContentLoaded', function()
   window.addEventListener('resize', function() { if (audioUrl) drawAudioWave(); });
 });
 
-// ----- 3D (three.js, loaded from the CDN only when a model is first opened) -----
-const THREE_CDN = 'https://cdn.jsdelivr.net/npm/three@0.170.0/';
+// ----- 3D (three.js, loaded only when a model is first opened) -----
 let m3 = null;          // viewer state once three.js is loaded
 let m3Loading = null;   // the pending import
 let modelUrl = null;
@@ -6739,7 +7075,7 @@ function ensureModelViewer()
 
     const loader = new mods[1].GLTFLoader();
     const draco = new mods[2].DRACOLoader();
-    draco.setDecoderPath(THREE_CDN + 'examples/jsm/libs/draco/gltf/');
+    draco.setDecoderPath('/resources/lib/three/draco/');
     loader.setDRACOLoader(draco);
     loader.setMeshoptDecoder(mods[5].MeshoptDecoder);
 
@@ -7492,7 +7828,10 @@ function updateMarkdownTools(view)
     toggle.textContent = view === 'markdown' ? 'Edit' : 'View';
   }
   if (add) add.classList.toggle('hidden', !isDoc || view !== 'editor');
-  if (label) label.classList.toggle('hidden', isDoc);
+  if (label) label.classList.toggle('hidden', isDoc || view !== 'editor');
+  const find = document.getElementById('find-btn');
+  if (find) find.classList.toggle('hidden', view !== 'editor');
+  if (view !== 'editor') closeFindBar();
 }
 
 function showMarkdownView()

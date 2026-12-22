@@ -6,7 +6,8 @@
 #
 # The jars needed to compile are looked for in buildlib/, then in the Library folder beside the Projects
 # folder ($ECLIPSE_LIBRARY overrides it), and are downloaded from Maven Central into buildlib/ when they are
-# in neither. Only the SSH library can end up inside the war (BUNDLE_JSCH=1, the default); the servlet and
+# in neither. The JavaScript libraries of the pages (buildtools/libraries.txt) come from their public addresses the
+# first time, checked by SHA-256. Only the SSH library can end up inside the war (BUNDLE_JSCH=1, the default); the servlet and
 # WebSocket API jars are compile-only, every container brings its own.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -68,6 +69,24 @@ echo "compiled $(wc -l < build/sources.txt) classes"
 
 # The web application as it is in src/main/webapp, with freshly compiled classes instead of the IDE's
 (cd src/main/webapp && tar cf - --exclude=./WEB-INF/classes --exclude=./WEB-INF/lib --exclude=.DS_Store --exclude='*.jsp' .) | (cd build/war && tar xf -)
+# The JavaScript libraries: nothing is loaded from other sites while Aether runs
+while read -r target sum address; do
+  case "$target" in ''|'#'*) continue ;; esac
+  file="buildlib/web/${address#https://}"
+  if [ ! -f "$file" ]; then
+    mkdir -p "$(dirname "$file")"
+    echo "downloading ${address##*/}" >&2
+    curl -fsSL -o "$file.part" "$address"
+    mv "$file.part" "$file"
+  fi
+  if [ "$(sha256sum "$file" 2>/dev/null | cut -d' ' -f1 || true)" != "$sum" ] && [ "$(shasum -a 256 "$file" 2>/dev/null | cut -d' ' -f1 || true)" != "$sum" ]; then
+    echo "$file is not the file buildtools/libraries.txt names (checksum); delete it and build again" >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "build/war/resources/lib/$target")"
+  cat "$file" >> "build/war/resources/lib/$target"
+  case "$target" in *.js|*.css) echo >> "build/war/resources/lib/$target" ;; esac
+done < buildtools/libraries.txt
 mkdir -p build/war/WEB-INF/classes build/war/WEB-INF/lib
 cp -R build/classes/. build/war/WEB-INF/classes/
 if [ "$BUNDLE_JSCH" = "1" ]; then cp "$JSCH" build/war/WEB-INF/lib/; fi

@@ -1692,6 +1692,67 @@ dialog::backdrop {
   background-color: var(--diff-add) !important;
 }
 
+.find-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-secondary);
+}
+
+.find-bar.hidden, .find-row.hidden {
+  display: none;
+}
+
+.find-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.find-input {
+  flex: 1 1 140px;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: 'Fira Code', monospace;
+  font-size: 0.85rem;
+}
+
+.find-count {
+  min-width: 62px;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+}
+
+.find-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+}
+
+.cm-searching {
+  background: rgba(250, 204, 21, 0.45);
+}
+
+.cm-s-aether .CodeMirror-matchingbracket, .cm-s-aether .CodeMirror-matchingtag {
+  background: rgba(37, 99, 235, 0.18);
+  color: inherit !important;
+  outline: 1px solid rgba(37, 99, 235, 0.4);
+}
+
+.cm-s-aether .CodeMirror-nonmatchingbracket {
+  color: #dc2626 !important;
+}
+
 /* What the user has to know or decide about the open file (showDocBar) */
 .doc-bar {
   display: flex;

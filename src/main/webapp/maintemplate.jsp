@@ -10,32 +10,16 @@
 <%
   // The files' times in the address: a browser fetches them again only after they changed
   long cssTime = ing.aether.Aether.resources().lastModified("/maintemplate.css");
+  long libTime = ing.aether.Aether.resources().lastModified("/resources/lib/editor.js");
   long jsTime = ing.aether.Aether.resources().lastModified("/scriptlib.js");
 %>
 <link rel="stylesheet" href="/maintemplate.css?<%=cssTime%>">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/codemirror.min.css">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/addon/hint/show-hint.min.css">
-<%-- three.js for the 3D viewer: only fetched when a .glb is first opened (see ensureModelViewer) --%>
-<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+<%-- CodeMirror and marked come with the war (buildtools/libraries.txt); the terminal, more languages and three.js are
+     fetched from there when they are first needed --%>
+<link rel="stylesheet" href="/resources/lib/editor.css?<%=libTime%>">
+<script type="importmap">{"imports":{"three":"/resources/lib/three/three.js","three/addons/":"/resources/lib/three/"}}</script>
 <script src="/scriptlib.js?<%=jsTime%>"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/codemirror.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/addon/hint/show-hint.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/mode/javascript/javascript.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/mode/python/python.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/mode/markdown/markdown.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/mode/clike/clike.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/mode/xml/xml.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/mode/css/css.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/mode/htmlmixed/htmlmixed.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/addon/mode/multiplex.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/mode/htmlembedded/htmlembedded.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/mode/php/php.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.5/mode/shell/shell.min.js"></script>
-<%-- CommonMark and GitHub's tables for the Markdown viewer --%>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/18.1.1/lib/marked.umd.min.js"></script>
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/xterm/5.3.0/xterm.min.css">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xterm/5.3.0/xterm.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xterm-addon-fit/0.8.0/xterm-addon-fit.min.js"></script>
+<script src="/resources/lib/editor.js?<%=libTime%>"></script>
 </head>
 <body ontouchstart="" class="<%=bean.getAccount()==null?"logged-out":"logged-in"%>">
 
@@ -145,9 +129,29 @@
       </button>
       <button class="p-btn md-tool-btn hidden" id="md-add-btn" onclick="showDocMedia()" title="Add an image, video or sound at the cursor">+ Media</button>
       <button class="p-btn md-tool-btn hidden" id="md-toggle-btn" onclick="toggleMarkdownView()" title="Switch between the text and how it reads">View</button>
-      <div class="edit-label" id="edit-label">Edit</div>
+      <button class="explorer-action-btn hidden" id="find-btn" onclick="openFindBar('find')" title="Find (Ctrl+F), replace (Ctrl+H), go to line (Ctrl+G)">
+        <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.500 6.500 6.500 0 1 0 9.500 16c1.610 0 3.090-.59 4.230-1.570l.27.28v.79l5 4.990L20.490 19l-4.990-5zm-6 0C7.010 14 5 11.990 5 9.500S7.010 5 9.500 5 14 7.010 14 9.500 11.990 14 9.500 14z"/></svg>
+      </button>
+      <div class="edit-label" id="edit-label"></div>
     </div>
     <div id="doc-bar" class="doc-bar hidden" role="status"></div>
+    <div id="find-bar" class="find-bar hidden" role="search">
+      <div class="find-row">
+        <input type="text" id="find-text" class="find-input" placeholder="Find, or :120 for a line" aria-label="Find in this file" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <span id="find-count" class="find-count" role="status"></span>
+        <button type="button" class="p-btn" onclick="findStep(-1)" title="Previous match (Shift+Enter)">↑</button>
+        <button type="button" class="p-btn" onclick="findStep(1)" title="Next match (Enter)">↓</button>
+        <label class="find-option" title="Capitals matter"><input type="checkbox" id="find-case"> Aa</label>
+        <label class="find-option" title="The search is a regular expression"><input type="checkbox" id="find-regex"> .*</label>
+        <button type="button" class="p-btn" onclick="document.getElementById('find-replace-row').classList.toggle('hidden')" title="Replace (Ctrl+H)">Replace…</button>
+        <button type="button" class="p-btn" onclick="closeFindBar()" title="Close (Esc)">✕</button>
+      </div>
+      <div class="find-row hidden" id="find-replace-row">
+        <input type="text" id="replace-text" class="find-input" placeholder="Replace with" aria-label="Replace with" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button type="button" class="p-btn" onclick="replaceMatch(false)">Replace</button>
+        <button type="button" class="p-btn" onclick="replaceMatch(true)">Replace all</button>
+      </div>
+    </div>
     <div id="panel"></div>
     <div id="editor-container" class="hidden"></div>
     <div id="markdown-container" class="hidden"><div id="markdown-view" class="md-view"></div></div>
