@@ -95,7 +95,18 @@ public class Aether
     Map<String, Object> next=new HashMap<>(data);
     next.put(key,value);
     data=next;
-    saveData();
+    // What the server has made for itself is used until the next start all the same
+    try { saveData(next); } catch (IOException e) {}
+  }
+
+  // What somebody changes in the settings: all of it is stored when this returns. Otherwise nothing has changed, and the
+  // exception says why
+  public static synchronized void save(Map<String, Object> changes) throws IOException
+  {
+    Map<String, Object> next=new HashMap<>(data);
+    next.putAll(changes);
+    saveData(next);
+    data=next;
   }
 
   // Who may sign in, and stay signed in: the administrators and the people under "Allowed Users" in the settings, nobody
@@ -149,15 +160,16 @@ public class Aether
 
   // Never written in place: a crash or a full disk meanwhile would leave an empty file, and with it go the lists and the
   // key all encrypted files need
-  private static void saveData()
+  private static void saveData(Map<String, Object> next) throws IOException
   {
     try
     {
-      ing.aether.tools.VibedCrypto.replace(new File(jsonFile), json.toJSON(data).getBytes(StandardCharsets.UTF_8));
+      ing.aether.tools.VibedCrypto.replace(new File(jsonFile), json.toJSON(next).getBytes(StandardCharsets.UTF_8));
       ing.aether.data.ProviderManager.initialize();
     }catch (IOException e)
     {
       System.out.println("WARN: "+jsonFile+" could not be saved: "+e);
+      throw e;
     }
   }
 

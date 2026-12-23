@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { check, same, sleep, test } from './lib.mjs';
@@ -362,4 +362,67 @@ test('the lists in the settings', async (t) =>
   check(!t.aether.log.slice(logged).includes('Exception'), t.aether.log.slice(logged));
   same(lists(t).admins.join(), before.join());
   if (process.env.SHOTS) await p.shot(join(process.env.SHOTS, 'own-address-removed.png'));
+});
+
+test('settings that cannot be saved say so, and nothing changes', async (t) =>
+{
+  // The administrator of the computer may write everything
+  if (process.getuid && process.getuid() === 0) return;
+  const file = join(t.aether.data, 'aether.json'), friend = t.user + '@example.org', spare = 'Spare \u2014 http://127.0.0.1:9';
+  const p = await settings(t, 'chair' + t.user), q = await t.open('README.md');
+  const send = async (action, fields) =>
+  {
+    await p.eval('(function(){var m=document.querySelector("#dialog .provider-msg");if(m)m.remove();var f=document.querySelector("#dialog input[value=' + action + ']").form,v=' + JSON.stringify(fields) + ';Object.keys(v).forEach(function(k){f[k].value=v[k]})})()');
+    await p.click('js:document.querySelector("#dialog input[value=' + action + ']").form.querySelector("button")');
+    await p.until('document.querySelector("#dialog .provider-msg")');
+    return p.say();
+  };
+  const remove = async (item) => { await p.remove(item); await p.until('document.querySelector("#dialog .provider-msg")'); return p.say(); };
+  const shown = () => p.eval('JSON.stringify([Array.from(document.querySelectorAll("#dialog .settings-list li")).map(function(l){return l.querySelector("span,code").textContent}),["internalmodel","searchprovider","searchkey","dropboxkey"].map(function(n){return document.getElementById(n).value})])');
+  same(await send('addLlmProvider', { llmname: 'Spare', llmurl: 'http://127.0.0.1:9' }), 'LLM provider added');
+  same(await send('addFilter', { value: '^spare$' }), 'Model filter added');
+  const before = await shown(), stored = readFileSync(file, 'utf8');
+  check([friend, 'admin@example.org', spare, '^spare$'].every((item) => JSON.parse(before)[0].includes(item)), before);
+  const failed = 'Error saving the settings: the server cannot write aether.json (no permission). Nothing was changed.';
+  chmodSync(file, 0o444);
+  try
+  {
+    const late = { addAllowed: { value: 'late@example.org' }, addAdmin: { value: 'late@example.org' }, addLlmProvider: { llmname: 'Late', llmurl: 'http://127.0.0.1:9' }, saveConfig: { searchkey: 'late', searchprovider: 'tavily' }, saveDropbox: { dropboxkey: 'late', dropboxsecret: 'late' }, addFilter: { value: '^late$' } };
+    for (const [action, fields] of Object.entries(late))
+    {
+      same(await send(action, fields), failed, action);
+      same(await shown(), before, 'shown after ' + action);
+    }
+    check(await p.eval('document.querySelector("#dialog .provider-msg").classList.contains("error")'));
+    // That was the last form, and the top of the dialog is out of sight: the notification above it says so too, for longer
+    // than one that something was done
+    const seen = '(function(){var n=Array.from(document.querySelectorAll(".notification:not(.fade-out)")).pop(),r=n&&n.getBoundingClientRect();return !!n&&n.textContent===' + JSON.stringify(failed) + '&&n.parentNode.matches(":popover-open")&&r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight})()';
+    await sleep(3500);
+    check(await p.eval(seen), 'nobody sees that it was not saved');
+    if (process.env.SHOTS) await p.shot(join(process.env.SHOTS, 'not-saved.png'));
+    await p.size(390, 780, true);
+    await p.eval('document.getElementById("notification-container").replaceChildren()');
+    same(await send('addFilter', { value: '^late$' }), failed);
+    await p.until(seen);
+    if (process.env.SHOTS) { await sleep(400); await p.shot(join(process.env.SHOTS, 'not-saved-phone.png')); }
+    await p.size(1440, 900);
+    for (const item of [friend, 'admin@example.org', spare, '^spare$'])
+    {
+      same(await remove(item), failed, 'removing ' + item);
+      same(await shown(), before, 'shown after removing ' + item);
+    }
+    same(readFileSync(file, 'utf8'), stored);
+    // Who is on the list still is signed in still
+    await q.eval('makeRequest("menu","",false)');
+    await sleep(300);
+    check(await q.eval('ws.readyState === 1 && !document.getElementById("logbuttons")'), 'signed out, but on the list');
+  }
+  finally { chmodSync(file, 0o644); }
+  // The same again, when it can be saved
+  same(await send('addAllowed', { value: 'late@example.org' }), 'User added to allowed list');
+  check(lists(t).allowed.includes('late@example.org'));
+  same(await remove('late@example.org'), 'User removed from allowed list');
+  same(await remove(spare), 'LLM provider removed');
+  same(await remove('^spare$'), 'Model filter removed');
+  check(!/late|spare/i.test(readFileSync(file, 'utf8')), readFileSync(file, 'utf8'));
 });

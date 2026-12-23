@@ -1,5 +1,8 @@
 package ing.aether.beans;
 
+import java.io.IOException;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.FileSystemException;
 import java.util.*;
 import java.util.regex.Pattern;
 
@@ -157,14 +160,44 @@ public class SettingBean extends BeanObject
 
     if (!isAdmin()) return;
 
+    try { changeSettings(); }
+    catch (IOException e)
+    {
+      success=false;
+      message="Error saving the settings: the server cannot write aether.json ("+reason(e)+"). Nothing was changed.";
+    }
+
+    // Whoever took their own address off the lists is signed out with it
+    if (!SessionStore.alive(session))
+    {
+      account=null;
+      command=Command.getCommand(CMDWelcome);
+      return;
+    }
+    loadProperties();
+  }
+
+  // What the system says about it, without the file's name
+  private static String reason(IOException e)
+  {
+    if (e instanceof AccessDeniedException) return "no permission";
+    String said=e instanceof FileSystemException ? ((FileSystemException)e).getReason() : e.getMessage();
+    return said==null ? e.getClass().getSimpleName() : said;
+  }
+
+  // Only what is stored is reported as done: whatever cannot be saved ends here with the exception, before it counts
+  private void changeSettings() throws IOException
+  {
     // Do NOT loadProperties() here: it would overwrite the just-submitted form fields
     // (searchkey/searchprovider/internalmodel) with the still-persisted old values
     // before saveConfig below gets a chance to read them.
     if ("saveConfig".equals(action))
     {
-      if (searchkey!=null) Aether.setProperties("SearchKey",new Object[]{searchkey});
-      if (searchprovider!=null && !searchprovider.isEmpty()) Aether.setProperties("SearchProvider",new Object[]{searchprovider});
-      if (internalmodel!=null && !internalmodel.isEmpty()) Aether.setProperties(Aether.PropInternalModel,new Object[]{internalmodel});
+      Map<String, Object> changes=new HashMap<>();
+      if (searchkey!=null) changes.put("SearchKey",new Object[]{searchkey});
+      if (searchprovider!=null && !searchprovider.isEmpty()) changes.put("SearchProvider",new Object[]{searchprovider});
+      if (internalmodel!=null && !internalmodel.isEmpty()) changes.put(Aether.PropInternalModel,new Object[]{internalmodel});
+      Aether.save(changes);
       success=true;
       message="Configuration saved";
     }
@@ -175,7 +208,7 @@ public class SettingBean extends BeanObject
       dropbox.put(ing.aether.data.DropboxProvider.KEY_APP_KEY, dropboxkey==null ? "" : dropboxkey.trim());
       // An empty secret field keeps the one that is set
       if (dropboxsecret!=null && !dropboxsecret.trim().isEmpty()) dropbox.put(ing.aether.data.DropboxProvider.KEY_APP_SECRET, dropboxsecret.trim());
-      Aether.setProperty(ing.aether.data.DropboxProvider.PROPERTY, dropbox);
+      Aether.save(Map.of(ing.aether.data.DropboxProvider.PROPERTY, dropbox));
       dropboxsecret=null;
       success=true;
       message="Dropbox app saved";
@@ -201,7 +234,7 @@ public class SettingBean extends BeanObject
           entry.put(LlmProviders.KeyUrl,urlValue);
           entry.put(LlmProviders.KeyApiKey,llmkey==null?"":llmkey.trim());
           current.add(entry);
-          Aether.setProperties(Aether.PropLlmProviders,current.toArray());
+          Aether.save(Map.of(Aether.PropLlmProviders,current.toArray()));
           LlmProviders.invalidateCache();
           success=true;
           message="LLM provider added";
@@ -217,7 +250,7 @@ public class SettingBean extends BeanObject
         boolean removed=current.removeIf(p -> value.equals(String.valueOf(p.get(LlmProviders.KeyName))));
         if (removed)
         {
-          Aether.setProperties(Aether.PropLlmProviders,current.toArray());
+          Aether.save(Map.of(Aether.PropLlmProviders,current.toArray()));
           LlmProviders.invalidateCache();
           success=true;
           message="LLM provider removed";
@@ -294,15 +327,6 @@ public class SettingBean extends BeanObject
       success=true;
       message="Model filter removed";
     }
-
-    // Whoever took their own address off the lists is signed out with it
-    if (!SessionStore.alive(session))
-    {
-      account=null;
-      command=Command.getCommand(CMDWelcome);
-      return;
-    }
-    loadProperties();
   }
 
   // Taking somebody off a list counts at once, not at their next sign-in
@@ -351,25 +375,25 @@ public class SettingBean extends BeanObject
     }
   }
 
-  private void addProperty(String key,String newValue)
+  private void addProperty(String key,String newValue) throws IOException
   {
     Object[] current=Aether.getProperties(key);
     List<Object> list=new ArrayList<>(Arrays.asList(current!=null?current:new Object[0]));
     if (!list.contains(newValue))
     {
       list.add(newValue);
-      Aether.setProperties(key,list.toArray());
+      Aether.save(Map.of(key,list.toArray()));
     }
   }
 
-  private void removeProperty(String key,String valueToRemove)
+  private void removeProperty(String key,String valueToRemove) throws IOException
   {
     Object[] current=Aether.getProperties(key);
     if (current==null) return;
     List<Object> list=new ArrayList<>(Arrays.asList(current));
     if (list.remove(valueToRemove))
     {
-      Aether.setProperties(key,list.toArray());
+      Aether.save(Map.of(key,list.toArray()));
     }
   }
 

@@ -148,7 +148,7 @@ public class VibedCrypto
     // In a folder where no other file may be made there is only this way
     if (!Files.isWritable(file.getParent()))
     {
-      write(file, data);
+      overwrite(file, data);
       return;
     }
     Path next = file.resolveSibling(file.getFileName() + ".tmp");
@@ -165,7 +165,7 @@ public class VibedCrypto
     }
     catch (IOException e)
     {
-      if (safe) write(file, data);
+      if (safe) overwrite(file, data);
       Files.deleteIfExists(next);
       if (!safe) throw e;
     }
@@ -177,6 +177,33 @@ public class VibedCrypto
     if (view == null) return "";
     PosixFileAttributes a = view.readAttributes();
     return a.owner() + ":" + a.group() + " " + PosixFilePermissions.toString(a.permissions());
+  }
+
+  // The old file itself takes the new text. The room a longer one needs is taken first, behind the old text: when the disk
+  // is full, that one has not been touched
+  private static void overwrite(Path file, byte[] data) throws IOException
+  {
+    try (FileChannel ch = FileChannel.open(file, StandardOpenOption.WRITE))
+    {
+      long size = ch.size();
+      int start = (int) Math.min(size, data.length);
+      try { put(ch, ByteBuffer.wrap(data, start, data.length - start)); }
+      catch (IOException e)
+      {
+        ch.truncate(size);
+        throw e;
+      }
+      put(ch, ByteBuffer.wrap(data, 0, start));
+      ch.truncate(data.length);
+      ch.force(true);
+    }
+  }
+
+  // Each byte at the place in the file that it has in the buffer
+  private static void put(FileChannel ch, ByteBuffer buf) throws IOException
+  {
+    while (buf.hasRemaining()) ch.write(buf, buf.position());
+    ch.force(true);
   }
 
   // On the disk itself when it returns, not only in the system's memory
