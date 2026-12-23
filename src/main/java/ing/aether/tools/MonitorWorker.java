@@ -19,7 +19,8 @@ public class MonitorWorker
   {
     String sessionId = session.getId();
     if (tasks.containsKey(sessionId)) return;
-    System.out.println("MonitorWorker: Starting monitoring for session " + sessionId);
+    // Never the whole id: whoever reads it in the log could take over the administrator's login
+    System.out.println("MonitorWorker: Starting monitoring for session " + sessionId.substring(0, 8) + "…");
 
     ScheduledFuture<?> task = scheduler.scheduleAtFixedRate(() -> {
       if (!tasks.containsKey(sessionId)) return;
@@ -60,7 +61,7 @@ public class MonitorWorker
   public static synchronized void stop(WebSession session)
   {
     String sessionId = session.getId();
-    System.out.println("MonitorWorker: Stopping monitoring for session " + sessionId);
+    System.out.println("MonitorWorker: Stopping monitoring for session " + sessionId.substring(0, 8) + "…");
     
     ScheduledFuture<?> task = tasks.remove(sessionId);
     if (task != null) task.cancel(false);

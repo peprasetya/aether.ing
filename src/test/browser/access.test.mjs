@@ -256,7 +256,8 @@ test('an administrator taken off the list has no rights left, without signing in
   const dialog = 'document.getElementById("settingPanel").innerText';
   const said = (text) => '(document.querySelector("#dialog .provider-msg")||{}).innerText === "' + text + '"';
   // Their page is open, with the settings on it and the load of the server
-  if (existsSync('/proc/stat'))
+  const watched = existsSync('/proc/stat');
+  if (watched)
   {
     await q.eval('toggleMonitor()');
     // Its answer is the whole dialog: it has to be there before they are taken off the list
@@ -266,6 +267,11 @@ test('an administrator taken off the list has no rights left, without signing in
   await p.until(said('Admin removed'));
   check(!lists(t).admins.includes(address) && lists(t).allowed.includes(address), 'an allowed user from now on');
   await q.until('document.getElementById("hw-monitor").innerHTML === ""');
+  // The log says when it began and ended, but not the id that would let its reader into their login
+  const told = () => t.aether.log.split('\n').slice(0, -1).filter((l) => l.startsWith('MonitorWorker: '));
+  for (let i = 0; i < 50 && watched && told().length < 2; i++) await sleep(100);
+  check(!watched || told().length > 1, 'nothing in the log');
+  check(!told().some((l) => /[0-9a-f]{9}/.test(l)), 'a whole session id in the log');
   // The form that is still there does nothing
   await q.eval('(function(){var f=document.querySelector("#dialog input[value=addAdmin]").form;f.value.value="' + address + '";})()');
   await q.click('js:document.querySelector("#dialog input[value=addAdmin]").form.querySelector("button")');
