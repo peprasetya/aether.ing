@@ -1,9 +1,10 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { check, same, sleep, test } from './lib.mjs';
 
-// Plays Google: who.email is the account the person picks. who.asked keeps what each visit asked for
+// Plays Google: who.email is the account the person picks. who.asked keeps what each visit asked for. With who.wrong it
+// answers in that way when Aether asks who has signed in
 const google = async (t) =>
 {
   const who = { email: '', verified: true, name: 'Test', asked: [], tokens: [] };
@@ -21,6 +22,7 @@ const google = async (t) =>
     }
     if (url.pathname === '/token')
     {
+      if (who.wrong) return who.wrong(res);
       const part = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
       const claims = { iss: url.origin, sub: 'account of ' + who.email, email: who.email, email_verified: who.verified, name: who.name };
       const token = part({ alg: 'none' }) + '.' + part(claims) + '.x';
@@ -169,6 +171,122 @@ test('signing in through the window that opens', async (t) =>
     same(who.asked.join('|'), '|select_account');
   }
   finally { who.stop(); }
+});
+
+// Whatever goes wrong between Aether and Google, nobody is signed in then, and the window must not say so
+const WRONG = {
+  'an error': (res) => { res.statusCode = 400; res.end('{"error":"invalid_grant"}'); },
+  'the line cut': (res) => res.destroy(),
+  'nothing': (res) => res.end(),
+  'no word of who it is': (res) => res.end('{"access_token":"access"}'),
+  'half a token': (res) => res.end('{"id_token":"a.b"}'),
+  'a token that is none': (res) => res.end('{"id_token":"a.!!!.c"}'),
+  'a page': (res) => res.end('<html>Sorry</html>')
+};
+
+test('a sign-in that went wrong does not say "Signed in"', async (t) =>
+{
+  const who = await google(t);
+  try
+  {
+    const p = await t.page({ session: 'nobody7', apart: true });
+    who.email = t.user + '@example.org';
+    for (const [name, answer] of Object.entries(WRONG))
+    {
+      const logged = t.aether.log.length;
+      who.wrong = answer;
+      await p.goto(t.aether.base + '/authopenid?provider=G');
+      await p.until('location.search.includes("code=") && document.readyState === "complete"');
+      check((await p.eval(page)).includes('Sign-in failed The sign-in service did not answer as expected. Please try again.'), name + ': ' + await p.eval(page));
+      check(!(await p.eval(page)).includes('Signed in'), name);
+      check(/WARN|Exception/.test(t.aether.log.slice(logged)), name + ': the reason is in the log, as the page says');
+      await sleep(600);
+      same(await p.eval('localStorage.getItem("aetherLoginPing")'), null, name + ': the page behind is not told of a sign-in');
+      check(await p.eval('fetch("/").then(function(r){return r.text()}).then(function(s){return s.includes("class=\\"logged-out\\"")})'), name + ': nobody is signed in');
+    }
+    if (process.env.SHOTS) await p.shot(join(process.env.SHOTS, 'sign-in-failed.png'));
+    // And again, from the page that says so
+    who.wrong = null;
+    await p.click('.btn-primary');
+    await p.until('document.getElementById("signed-in").offsetHeight > 0 && ' + page + '.includes("Signed in You can close this tab")');
+    await p.goto(t.aether.base);
+    await p.until(page + '.includes("You are signed in as ' + t.user + '@example.org")');
+  }
+  finally { who.stop(); }
+});
+
+test('the window stays open when it went wrong, for the Drive too', async (t) =>
+{
+  const who = await google(t);
+  try
+  {
+    const p = await t.page({ session: 'nobody8', apart: true }), inWindow = 'loginwin.document.body.innerText.replace(/\\s+/g, " ")';
+    await p.goto(t.aether.base);
+    await p.until('document.getElementById("logbuttons")');
+    who.email = t.user + '@example.org';
+    who.wrong = WRONG['nothing'];
+    await p.click('.button[login=G]');
+    await p.until('loginwin && loginwin.document.body && ' + inWindow + '.includes("Sign-in failed")');
+    await sleep(1200);
+    check(await p.eval('!loginwin.closed'), 'what it says stays to be read');
+    same(await p.eval('document.body.className'), 'logged-out');
+    who.wrong = null;
+    await p.eval('loginwin.document.querySelector(".btn-primary").click()');
+    await p.until(page + '.includes("You are signed in as ' + t.user + '@example.org")');
+    await p.until('!loginwin || loginwin.closed');
+    // The second step: they are signed in already, so it is not the sign-in that failed
+    who.wrong = WRONG['nothing'];
+    await p.click('.button[login=GD]');
+    await p.until('loginwin && loginwin.document.body && ' + inWindow + '.includes("Google Drive is not connected Google did not answer as expected.")');
+    if (process.env.SHOTS) await p.shot(join(process.env.SHOTS, 'behind-the-window.png'));
+    who.wrong = null;
+    await p.eval('loginwin.document.querySelector(".btn-primary").click()');
+    await p.until('!loginwin || loginwin.closed');
+    same(who.asked.join('|'), '||consent|consent', 'the permission is asked for again, not the sign-in');
+    await p.until(page + '.includes("You are signed in as ' + t.user + '@example.org")');
+  }
+  finally { who.stop(); }
+});
+
+test('an administrator taken off the list has no rights left, without signing in again', async (t) =>
+{
+  const name = 'deputy' + t.user, address = name + '@example.org', only = 'Only an administrator can change these settings.';
+  await t.aether.login(name, t.files);
+  const q = await settings(t, name), p = await settings(t, 'head' + t.user);
+  const dialog = 'document.getElementById("settingPanel").innerText';
+  const said = (text) => '(document.querySelector("#dialog .provider-msg")||{}).innerText === "' + text + '"';
+  // Their page is open, with the settings on it and the load of the server
+  if (existsSync('/proc/stat'))
+  {
+    await q.eval('toggleMonitor()');
+    // Its answer is the whole dialog: it has to be there before they are taken off the list
+    await q.until(said('Monitoring started') + ' && document.querySelector("#hw-monitor .hw-section")');
+  }
+  await p.remove(address);
+  await p.until(said('Admin removed'));
+  check(!lists(t).admins.includes(address) && lists(t).allowed.includes(address), 'an allowed user from now on');
+  await q.until('document.getElementById("hw-monitor").innerHTML === ""');
+  // The form that is still there does nothing
+  await q.eval('(function(){var f=document.querySelector("#dialog input[value=addAdmin]").form;f.value.value="' + address + '";})()');
+  await q.click('js:document.querySelector("#dialog input[value=addAdmin]").form.querySelector("button")');
+  await q.until(dialog + '.includes("' + only + '")');
+  check(!(await q.eval(dialog)).includes('Allowed Users'), await q.eval(dialog));
+  check(!lists(t).admins.includes(address), 'nobody makes themselves an administrator');
+  if (process.env.SHOTS) await q.shot(join(process.env.SHOTS, 'no-administrator.png'));
+  // They go on working
+  same(await q.eval('ws.readyState'), 1);
+  await q.eval('document.getElementById("dialog").close();makeRequest("menu","",false)');
+  await q.until('!document.getElementById("profile-dropdown").textContent.includes("Settings")');
+  check(await q.eval('document.querySelectorAll("#menu li").length > 0'));
+  // The other way round it counts at once too
+  same(await p.add('addAdmin', address), 'Admin added');
+  await q.eval('showSettings()');
+  await q.until('document.querySelector("#dialog input[value=addAllowed]")');
+  // Taking off the own address
+  await q.remove(address);
+  await q.until(said('Admin removed') + ' && ' + dialog + '.includes("' + only + '")');
+  check(!lists(t).admins.includes(address));
+  check(await q.eval('!document.getElementById("logbuttons")'), 'signed in still');
 });
 
 test('taking somebody off the list signs them out at once', async (t) =>

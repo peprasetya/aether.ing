@@ -174,6 +174,8 @@
         <button type="submit" class="button">Add Filter</button>
       </form>
     </div>
+<% } else { %>
+    <p>Only an administrator can change these settings.</p>
 <% } %>
   </div>
 </div>

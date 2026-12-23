@@ -113,7 +113,6 @@ public class TestServer
     session.setAttribute(Aether.SessionEmail, email);
     session.setAttribute(Aether.SessionAccountID, id);
     session.setAttribute(Aether.SessionLoginProvider, "M");
-    if (admin) session.setAttribute(Aether.SessionAdmin, Boolean.TRUE);
     SessionTracker.registerProvider(id, "Projects", new LocalFileProvider(email, new File(folder).getAbsolutePath(), "Projects"));
     return session.getId();
   }

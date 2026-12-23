@@ -18,7 +18,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 import ing.aether.Aether;
-import ing.aether.LocalMode;
 import ing.aether.SessionTracker;
 import ing.aether.data.UserSettings;
 import ing.aether.tools.JSON;
@@ -226,7 +225,6 @@ public class Scheduler
     session.setAttribute(Aether.SessionAccountID, user);
     session.setAttribute(Aether.SessionEmail, email);
     session.setAttribute(Aether.SessionLoginProvider, login);
-    session.setAttribute(Aether.SessionAdmin, LocalMode.isUser(user) || Aether.isListed(Aether.PropAdmin, email));
     return session;
   }
 

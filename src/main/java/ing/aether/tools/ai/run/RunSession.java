@@ -45,6 +45,7 @@ public class RunSession implements WebSession
   @Override
   public Object getAttribute(String name)
   {
+    if (Aether.SessionAdmin.equals(name)) return Aether.isAdmin((String) attributes.get(Aether.SessionAccountID), (String) attributes.get(Aether.SessionEmail));
     return name == null ? null : attributes.get(name);
   }
 

@@ -37,7 +37,8 @@ test('what an AI run did to the files can be shown, undone and put back', async 
   check(!existsSync(t.path('new')) && !existsSync(t.path('plan.md')), 'what it made is gone');
   same(t.disk('src/quick.sql'), 'mine now\n');
   await p.click('#confirm-ok');
-  await sleep(700);
+  // What is there now is put aside on the disk first, and that can take a while
+  for (let i = 0; i < 200 && t.disk('src/quick.sql') !== old.sql; i++) await sleep(100);
   same(t.disk('src/quick.sql'), old.sql, 'undone anyway');
   same(await p.eval(card + '.classList.contains("undone")'), true);
   // The model hears of it, and a reload still offers the way back

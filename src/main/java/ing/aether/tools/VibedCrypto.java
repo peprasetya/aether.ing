@@ -6,6 +6,9 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFileAttributes;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
@@ -126,6 +129,65 @@ public class VibedCrypto
     }
     try { Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE); }
     catch (AtomicMoveNotSupportedException e) { Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING); }
+  }
+
+  // The same for a file that is not encrypted: who may read it stays as it was. Where the new one cannot take the old one's
+  // place with the same owner and rights (a file mounted by itself into a container, one that belongs to somebody else),
+  // the old one is written in place, and the copy beside it goes only when that is done
+  public static void replace(File target, byte[] data) throws IOException
+  {
+    if (!target.exists())
+    {
+      atomicWrite(target, data);
+      return;
+    }
+    // Where a link is used, the file it leads to
+    Path file = target.toPath().toRealPath();
+    // Whoever protected it from being written means that
+    if (!Files.isWritable(file)) throw new AccessDeniedException(file.toString());
+    // In a folder where no other file may be made there is only this way
+    if (!Files.isWritable(file.getParent()))
+    {
+      write(file, data);
+      return;
+    }
+    Path next = file.resolveSibling(file.getFileName() + ".tmp");
+    // The old one is touched only when the new text is whole on the disk
+    boolean safe = false;
+    try
+    {
+      // A copy, because that brings the owner, the rights and the access list along
+      Files.copy(file, next, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+      write(next, data);
+      safe = true;
+      if (!readers(next).equals(readers(file))) throw new IOException("not the same readers");
+      Files.move(next, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    }
+    catch (IOException e)
+    {
+      if (safe) write(file, data);
+      Files.deleteIfExists(next);
+      if (!safe) throw e;
+    }
+  }
+
+  private static String readers(Path file) throws IOException
+  {
+    PosixFileAttributeView view = Files.getFileAttributeView(file, PosixFileAttributeView.class);
+    if (view == null) return "";
+    PosixFileAttributes a = view.readAttributes();
+    return a.owner() + ":" + a.group() + " " + PosixFilePermissions.toString(a.permissions());
+  }
+
+  // On the disk itself when it returns, not only in the system's memory
+  private static void write(Path file, byte[] data) throws IOException
+  {
+    try (FileChannel ch = FileChannel.open(file, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING))
+    {
+      ByteBuffer buf = ByteBuffer.wrap(data);
+      while (buf.hasRemaining()) ch.write(buf);
+      ch.force(true);
+    }
   }
 
   // One encrypted JSON-able blob per file (run index, server registry)

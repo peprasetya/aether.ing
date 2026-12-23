@@ -4,7 +4,9 @@ import java.io.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.regex.*;
+import ing.aether.Aether;
 import ing.aether.socket.AetherWebSocket;
+import ing.aether.web.SessionStore;
 import ing.aether.web.WebSession;
 
 public class MonitorWorker
@@ -23,6 +25,13 @@ public class MonitorWorker
       if (!tasks.containsKey(sessionId)) return;
       try
       {
+        // Only an administrator sees it, and only while they are signed in
+        if (!SessionStore.alive(session) || !Boolean.TRUE.equals(session.getAttribute(Aether.SessionAdmin)))
+        {
+          stop(session);
+          if (SessionStore.alive(session)) session.setAttribute(Aether.SessionMonitor, false);
+          return;
+        }
         Map<String, Object> cpu = getCpuData(sessionId);
         Map<String, Object> gpu = getGpuData();
         

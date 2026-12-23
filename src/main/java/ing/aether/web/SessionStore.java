@@ -42,7 +42,7 @@ public class SessionStore
   private static final long SWEEP_MINUTES = 5;
   private static final String FILE = "aether.sessions.vibed";
   private static final String KEY_DOMAIN = "sessions";
-  private static final Set<String> LOGIN_ATTRIBUTES = new HashSet<>(Arrays.asList(Aether.SessionEmail, Aether.SessionAccountID, Aether.SessionLoginProvider, Aether.SessionAdmin, Aether.SessionMonitor));
+  private static final Set<String> LOGIN_ATTRIBUTES = new HashSet<>(Arrays.asList(Aether.SessionEmail, Aether.SessionAccountID, Aether.SessionLoginProvider, Aether.SessionMonitor));
 
   private static final Map<String, Stored> sessions = new ConcurrentHashMap<>();
   private static final SecureRandom random = new SecureRandom();
@@ -101,6 +101,7 @@ public class SessionStore
     public Object getAttribute(String name)
     {
       check();
+      if (Aether.SessionAdmin.equals(name)) return Aether.isAdmin((String) attributes.get(Aether.SessionAccountID), (String) attributes.get(Aether.SessionEmail));
       return name == null ? null : attributes.get(name);
     }
 

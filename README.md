@@ -73,7 +73,7 @@ aether.ing follows a small variant of the Front Controller / Command pattern:
 
 | Store | Contents | Lifetime |
 |---|---|---|
-| Sessions (own store, cookie `aether_session`) | Login identity (email, account id, admin flag) | The login survives a restart (sealed in `aether.sessions.vibed`); everything else in a session is memory only. A session without a login ends after 10 idle minutes |
+| Sessions (own store, cookie `aether_session`) | Login identity (email, account id) | The login survives a restart (sealed in `aether.sessions.vibed`); everything else in a session is memory only. A session without a login ends after 10 idle minutes |
 | In-memory cache | Registered storage providers, cached settings | Cleared on context restart |
 | `.vibed` files (encrypted, on disk) | Tokens only: Google OAuth tokens, the access tokens of the user's MCP servers, the refresh tokens of connected Dropbox accounts | Survives full server restarts |
 | `aether.ing.setting.json` (in the user's Google Drive; with `--local` beside `aether.json`) | Storage provider list, MCP server list, schedules, generated SSH keypair | User-level, provider-agnostic |

@@ -123,7 +123,14 @@ public class AuthOpenIDBean extends BeanObject
   String oiState=null;
   String referrer;
   private String refused=null;
+  private boolean signedIn=false;
   
+  // Whether the provider has confirmed who it is. Without that the window must not say so, whatever the reason
+  public boolean isSignedIn()
+  {
+    return signedIn;
+  }
+
   // The address that may not sign in here, null when all is well; getMessage says why
   public String getRefused()
   {
@@ -195,6 +202,8 @@ public class AuthOpenIDBean extends BeanObject
           (state=(String)session.getAttribute(OpenIDSession))!=null && state.equals(oiState)
          ) try
       {
+        // For another try from the window
+        provcall=type;
         referrer=(String)session.getAttribute(OpenIDReferrer);
         session.removeAttribute(OpenIDSession);
         session.removeAttribute(OpenIDProvider);
@@ -203,7 +212,11 @@ public class AuthOpenIDBean extends BeanObject
         char mode='L';
         if (type.length()>1)mode=type.charAt(1);
         OpenID oconf=getOpenID(provider,request.getServerName());
-        if (oconf==null)return;
+        if (oconf==null)
+        {
+          System.out.println("WARN: sign-in failed, the provider's configuration could not be loaded ("+provider+")");
+          return;
+        }
         int tCount=0;
         for (tCount=0;tCount<3;tCount++)try
         {
@@ -236,7 +249,6 @@ public class AuthOpenIDBean extends BeanObject
           {
             refused=tEmai==null?"This account":tEmai;
             message=confirmed?"is not on the list of people who may use this aether.ing. An administrator can add the address under Settings, Allowed Users.":"has no confirmed email address, so it cannot be used to sign in here.";
-            provcall=type;
             session.setAttribute(OpenIDRefused,Boolean.TRUE);
             System.out.println("WARN: sign-in refused, "+(confirmed?"the account is not under Allowed Users":"its address is not confirmed")+" ("+provider+")");
             return;
@@ -245,6 +257,7 @@ public class AuthOpenIDBean extends BeanObject
           session.setAttribute(Aether.SessionEmail,tEmai);
           session.setAttribute(Aether.SessionAccountID,issSubId);
           session.setAttribute(Aether.SessionLoginProvider,String.valueOf(provider));
+          signedIn=true;
           SessionTracker.sessionCheck(session);
 
           Map<String, Object> userData = SessionTracker.getSessionData(session);
@@ -267,7 +280,6 @@ public class AuthOpenIDBean extends BeanObject
             ing.aether.data.UserSettings.ensureLoaded(issSubId,tEmai);
           }
 
-          session.setAttribute(Aether.SessionAdmin, Aether.isListed(Aether.PropAdmin,tEmai));
           return;
         }catch (IOException e)
         {
@@ -275,7 +287,11 @@ public class AuthOpenIDBean extends BeanObject
           try {Thread.sleep(1000);}catch (InterruptedException e1){}
         }
         
-      }catch (NullPointerException e) {} else
+      }catch (NullPointerException e)
+      {
+        // The provider's answer was empty
+        e.printStackTrace(System.out);
+      } else
       {
         command=Command.getCommand("welcome");
       }

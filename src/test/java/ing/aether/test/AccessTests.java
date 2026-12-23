@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 import ing.aether.Aether;
+import ing.aether.tools.ai.run.RunSession;
 import ing.aether.web.SessionStore;
 import ing.aether.web.WebSession;
 
@@ -77,6 +78,39 @@ public class AccessTests
       check(SessionStore.find("aether_session=" + visitor.getId()) == visitor, "somebody who is not signed in may see the sign-in page");
     });
     with(new Object[] { "boss@example.org" }, new Object[] { "friend@example.org" }, () -> check(SessionStore.find(cookie) == null, "it does not come back with the address"));
+  }
+
+  private static boolean admin(WebSession session)
+  {
+    return Boolean.TRUE.equals(session.getAttribute(Aether.SessionAdmin));
+  }
+
+  // Somebody who may still sign in, but is an administrator no more: in the page that is open and in what the AI does for them
+  public static void anAdministratorTakenOffTheListHasNoRightsLeft() throws Exception
+  {
+    Object[] everybody = { "boss@example.org", "deputy@example.org" };
+    WebSession deputy = SessionStore.create();
+    deputy.setAttribute(Aether.SessionEmail, "Deputy@example.org");
+    check(!admin(SessionStore.create()), "somebody who is not signed in");
+    deputy.setAttribute(Aether.SessionAccountID, "unit|deputy");
+    // As in the logins an earlier version has stored
+    deputy.setAttribute(Aether.SessionAdmin, Boolean.TRUE);
+    RunSession[] run = new RunSession[1];
+    with(everybody, everybody, () ->
+    {
+      run[0] = new RunSession("unit-run", deputy);
+      check(admin(deputy), "an administrator");
+      check(admin(run[0]), "the AI works for an administrator");
+    });
+    with(new Object[] { "boss@example.org" }, everybody, () ->
+    {
+      check(SessionStore.find("aether_session=" + deputy.getId()) == deputy, "still signed in");
+      check(!admin(deputy), "no administrator any more");
+      check(!admin(run[0]), "the AI works on, but not for an administrator");
+      check(!admin(new RunSession("unit-run-2", deputy)), "nor does what it begins now");
+    });
+    with(everybody, null, () -> check(admin(deputy) && admin(run[0]), "back on the list, without signing in again"));
+    with(null, everybody, () -> check(!admin(deputy), "nobody is an administrator"));
   }
 
   // Java's equalsIgnoreCase takes these for i and k: they are other addresses

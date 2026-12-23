@@ -83,7 +83,6 @@ public class LocalMode
     session.setAttribute(Aether.SessionEmail, EMAIL);
     session.setAttribute(Aether.SessionAccountID, USER);
     session.setAttribute(Aether.SessionLoginProvider, "L");
-    session.setAttribute(Aether.SessionAdmin, Boolean.TRUE);
     SessionTracker.sessionCheck(session);
     // The folder is a project of its own: the AI can start working in it at once
     if (session.getAttribute("workingDirectory") == null) session.setAttribute("workingDirectory", STORAGE + "/" + folder.getName());

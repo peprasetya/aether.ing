@@ -49,6 +49,10 @@ test('--local opens one folder without a login, for this computer only', async (
     await p.eval('openFile("This computer/data/aether.json")');
     await p.until('document.getElementById("doc-bar").offsetHeight > 0');
     same(await p.eval('openDoc'), null, 'what lies beside the folder cannot be opened');
+    // Who works at this computer is its administrator, though no list names them
+    await p.eval('showSettings()');
+    await p.until('document.querySelector("#dialog input[value=saveConfig]")');
+    await p.eval('document.getElementById("dialog").close()');
     // Settings survive a restart, beside aether.json
     await p.eval('makeRequest("mcp","action=addServer&mcpname=docs&mcpurl=" + encodeURIComponent("http://127.0.0.1:1/mcp"),false)');
     for (let i = 0; i < 30 && !existsSync(join(data, 'aether.ing.setting.json')); i++) await sleep(100);

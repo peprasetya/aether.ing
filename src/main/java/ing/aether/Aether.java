@@ -3,7 +3,6 @@ package ing.aether;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -36,6 +35,7 @@ public class Aether
   // Which OpenID provider this session signed in with; only 'G' implies a Drive grant
   public static final String SessionLoginProvider="LoginProvider";
   public static final String SessionData="LoginData";
+  // Nothing sets it: a session answers it from the list of administrators each time (isAdmin)
   public static final String SessionAdmin="Admin";
   public static final String SessionMonitor="HardwareMonitoring";
   public static final String MediaList="media";
@@ -105,6 +105,13 @@ public class Aether
     return LocalMode.isOn() || isListed(PropAdmin,email) || isListed(PropAllowedUsers,email);
   }
 
+  // What a session answers for SessionAdmin. Never remembered: whoever is taken off the list has no administrator's rights
+  // from then on, not in a page that is open and not in a run of the AI that goes on
+  public static boolean isAdmin(String issSubId, String email)
+  {
+    return LocalMode.isOn() && LocalMode.isUser(issSubId) || isListed(PropAdmin,email);
+  }
+
   // Whether an address is on a list of aether.json. Capitals do not matter, but only in plain letters: ignoring case, Java
   // takes the Turkish ı for an i, and that would be somebody else's address
   public static boolean isListed(String key, String email)
@@ -140,19 +147,17 @@ public class Aether
     }
   }
 
+  // Never written in place: a crash or a full disk meanwhile would leave an empty file, and with it go the lists and the
+  // key all encrypted files need
   private static void saveData()
   {
     try
     {
-      try (FileWriter file=new FileWriter(jsonFile, StandardCharsets.UTF_8))
-      {
-        file.write(json.toJSON(data));
-        file.flush();
-        ing.aether.data.ProviderManager.initialize();
-      }
+      ing.aether.tools.VibedCrypto.replace(new File(jsonFile), json.toJSON(data).getBytes(StandardCharsets.UTF_8));
+      ing.aether.data.ProviderManager.initialize();
     }catch (IOException e)
     {
-      System.out.println(e.getMessage());
+      System.out.println("WARN: "+jsonFile+" could not be saved: "+e);
     }
   }
 

@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <link rel="stylesheet" href="/maintemplate.css" />
 <%
-if (bean.getRefused()==null)
+if (bean.isSignedIn())
 {
 %>
 <script>
@@ -35,7 +35,7 @@ setTimeout(function()
 %>
 </head>
 <body>
-  <div id="signed-in" style="<%=bean.getRefused()==null?"display:none; ":""%>text-align:center; padding: 40px 20px; margin: auto;">
+  <div id="signed-in" style="<%=bean.isSignedIn()?"display:none; ":""%>text-align:center; padding: 40px 20px; margin: auto;">
     <h1><svg viewBox="0 0 120 120" class="logo">
       <g stroke="currentColor" stroke-width="6" stroke-linecap="round">
         <line x1="20" y1="20" x2="60" y2="40"></line>
@@ -54,7 +54,7 @@ setTimeout(function()
       </g>
     </svg> aether.ing</h1>
 <%
-if (bean.getRefused()==null)
+if (bean.isSignedIn())
 {
 %>
     <h3>Signed in</h3>
@@ -62,13 +62,23 @@ if (bean.getRefused()==null)
     <br>
     <div class="button btn-primary" onclick="window.location.href='/'" style="padding: 12px 30px; font-size: 1.1rem;">Continue here</div>
 <%
-} else
+} else if (bean.getRefused()!=null)
 {
 %>
     <h3>No access</h3>
     <p><strong><%=ing.aether.web.AjaxText.html(bean.getRefused())%></strong> <%=ing.aether.web.AjaxText.html(bean.getMessage())%></p>
     <br>
     <div class="button btn-primary" onclick="window.location.href='/authopenid?provider=<%=ing.aether.beans.BeanObject.url(bean.getProvider())%>'" style="padding: 12px 30px; font-size: 1.1rem;">Use another account</div>
+<%
+} else
+{
+  // The second step, the permission for the Drive, is asked of somebody who is signed in already
+  boolean drive=bean.getProvider().length()>1 && bean.getProvider().charAt(1)=='D';
+%>
+    <h3><%=drive?"Google Drive is not connected":"Sign-in failed"%></h3>
+    <p><%=drive?"Google":"The sign-in service"%> did not answer as expected. Please try again. If it happens again, an administrator can find the reason in the server's log.</p>
+    <br>
+    <div class="button btn-primary" onclick="window.location.href='/authopenid?provider=<%=ing.aether.beans.BeanObject.url(bean.getProvider())%>'" style="padding: 12px 30px; font-size: 1.1rem;">Try again</div>
 <%
 }
 %>
