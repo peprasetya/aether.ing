@@ -5,7 +5,9 @@ import java.io.File;
 import java.io.InputStreamReader;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import ing.aether.Aether;
@@ -18,13 +20,17 @@ import ing.aether.web.WebSession;
 /**
  * Tests only: Aether's own server with logins that need no Google. Every user sees one folder of the disk as the
  * storage "Projects". Commands on stdin, one answer line each:
- *   login (user) (folder) [admin]   -> LOGIN (session id)
+ *   login (user) (folder) [admin]   -> LOGIN (session id); the user is allowed, or an administrator, from then on
+ *   provider (address)              -> who signs people in instead of Google: the address of its configuration. As
+ *                                      provider M the same without the question for a Drive that follows a Google login
  *   end (session id)                -> true, as when a login expires
  *   wake                            -> how many schedules there are; all of them are due now
  */
 public class TestServer
 {
   private static Map<String, Map<String, Object>> users;
+  // The data of everybody who signed in: Aether forgets it after their last logout and has it from their Google Drive again
+  private static final Map<String, Map<String, Object>> kept = new HashMap<>();
 
   @SuppressWarnings("unchecked")
   public static void main(String[] args) throws Exception
@@ -46,6 +52,7 @@ public class TestServer
         System.out.println("TEST-ANSWER " + (session != null));
       }
       else if ("wake".equals(word[0])) System.out.println("TEST-ANSWER " + wake());
+      else if ("provider".equals(word[0])) System.out.println("TEST-ANSWER " + provider(word[1]));
     }
     System.exit(0);
   }
@@ -60,13 +67,38 @@ public class TestServer
     for (Map<String, Object> w : list) w.put("next", System.currentTimeMillis() - 1000);
     java.lang.reflect.Method tick = scheduler.getDeclaredMethod("tick");
     tick.setAccessible(true);
+    kept.forEach(users::putIfAbsent);
     tick.invoke(null);
     return list.size();
+  }
+
+  private static boolean provider(String configuration) throws Exception
+  {
+    Field providers = ing.aether.beans.AuthOpenIDBean.class.getDeclaredField("openIds");
+    Field until = ing.aether.beans.AuthOpenIDBean.class.getDeclaredField("configCheck");
+    providers.setAccessible(true);
+    until.setAccessible(true);
+    List<Object> list = new ArrayList<>();
+    for (char code : new char[] { 'G', 'M' }) list.add(new ing.aether.tools.OpenID(code, null, configuration, "test", "test", "openid email profile drive", "", ""));
+    providers.set(null, list);
+    until.set(null, Long.MAX_VALUE);
+    return true;
+  }
+
+  private static void allow(String list, String email)
+  {
+    if (Aether.isListed(list, email)) return;
+    List<Object> people = new ArrayList<>();
+    if (Aether.getProperties(list) != null) people.addAll(Arrays.asList(Aether.getProperties(list)));
+    people.add(email);
+    Aether.setProperties(list, people.toArray());
   }
 
   private static String login(String user, String folder, boolean admin)
   {
     String id = "test|" + user, email = user + "@example.org";
+    allow(admin ? Aether.PropAdmin : Aether.PropAllowedUsers, email);
+    if (kept.containsKey(id)) users.putIfAbsent(id, kept.get(id));
     if (!users.containsKey(id))
     {
       Map<String, Object> settings = new HashMap<>();
@@ -75,6 +107,7 @@ public class TestServer
       data.put(UserSettings.KEY_SETTINGS, settings);
       data.put(UserSettings.KEY_SETTINGS_FILE_ID, "no-drive");
       users.put(id, data);
+      kept.put(id, data);
     }
     WebSession session = SessionStore.create();
     session.setAttribute(Aether.SessionEmail, email);

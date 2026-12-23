@@ -374,6 +374,16 @@ public class AetherWebSocket
     return result;
   }
 
+  // The session behind these sockets has been ended: the page comes back with a new one, which nobody is signed in to
+  public static void closeFor(String httpSessionId)
+  {
+    for (WebSocket s : socketsOfHttpSession(httpSessionId))
+    {
+      try { s.close(NO_SESSION_CLOSE, "signed out"); }
+      catch (IOException e) { System.out.println("WARN: socket of an ended login not closed: " + e.getMessage()); }
+    }
+  }
+
   public static boolean isVisible(WebSocket s)
   {
     return !Boolean.FALSE.equals(s.getUserProperties().get(VISIBLE));

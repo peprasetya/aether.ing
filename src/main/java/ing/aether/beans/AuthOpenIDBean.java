@@ -33,12 +33,14 @@ public class AuthOpenIDBean extends BeanObject
   private static final String HEADERREFERER="Referer";
   private static final String KeyIDToken="id_token";
   private static final String KeyEmail="email";
+  private static final String KeyEmailVerified="email_verified";
   //private static final String KeyName="name";
   private static final String KeyISS="iss";
   private static final String KeySUB="sub";
   private static final String OpenIDSession="oidState";
   private static final String OpenIDProvider="oidProvider";
   private static final String OpenIDReferrer="oidReferrer";
+  private static final String OpenIDRefused="oidRefused";
   
   private static ArrayList<OpenID> openIds=null;
   private static long configCheck=0;
@@ -120,7 +122,19 @@ public class AuthOpenIDBean extends BeanObject
   String oiCode=null;
   String oiState=null;
   String referrer;
+  private String refused=null;
   
+  // The address that may not sign in here, null when all is well; getMessage says why
+  public String getRefused()
+  {
+    return refused;
+  }
+
+  public String getProvider()
+  {
+    return provcall;
+  }
+
   public void setProvider(String newValue)
   {
     provcall=newValue;
@@ -160,10 +174,12 @@ public class AuthOpenIDBean extends BeanObject
         if (!base.endsWith("/")) base+="/";
         // Second character of the provider call selects the step: 'D' asks for the Drive
         // grant with the full configured scope, anything else is the identity-only login
+        // Whoever was turned away is asked which account it shall be: Google would answer with the same one again
+        boolean choose=session.getAttribute(OpenIDRefused)!=null;
         if (provcall.length()>1 && provcall.charAt(1)=='D')
-          redirect=openid.getAuthorizationEndpoint(base+COMMAND,state,openid.getScope(),"access_type=offline&prompt=consent");
+          redirect=openid.getAuthorizationEndpoint(base+COMMAND,state,openid.getScope(),"access_type=offline&prompt="+(choose?"select_account%20":"")+"consent");
         else
-          redirect=openid.getAuthorizationEndpoint(base+COMMAND,state,LOGIN_SCOPE,openid.getLoginOption());
+          redirect=openid.getAuthorizationEndpoint(base+COMMAND,state,LOGIN_SCOPE,choose?"prompt=select_account":openid.getLoginOption());
         return;
       } else
       {
@@ -205,10 +221,26 @@ public class AuthOpenIDBean extends BeanObject
             return;
           }
           //JSONObject idHeader=new JSONObject(new JSONTokener(new String(Base64.getDecoder().decode(idparts[0]))));
-          Map<String, Object> idClaim=(Map<String, Object>)json.parse(new JSON.ReaderSource(new StringReader(new String(Base64.getDecoder().decode(idparts[1])))));
+          Map<String, Object> idClaim=(Map<String, Object>)json.parse(new JSON.ReaderSource(new StringReader(new String(Base64.getUrlDecoder().decode(idparts[1]),java.nio.charset.StandardCharsets.UTF_8))));
           String tEmai=idClaim.containsKey(KeyEmail)?(String)idClaim.get(KeyEmail):null;
           String issSubId=(idClaim.containsKey(KeyISS)?(String)idClaim.get(KeyISS):"")+"/"+(idClaim.containsKey(KeySUB)?(String)idClaim.get(KeySUB):"");
           if (issSubId==null || issSubId.length()<2) System.out.println("WARN: incomplete ISS/SUB claim from "+provider);
+
+          // An address the provider has not confirmed may be anybody's
+          boolean confirmed=tEmai!=null && (!idClaim.containsKey(KeyEmailVerified) || "true".equals(String.valueOf(idClaim.get(KeyEmailVerified))));
+          Object[] adminArr=Aether.getProperties(Aether.PropAdmin);
+          // On a new server the first to sign in becomes the administrator
+          if (confirmed && (adminArr==null || adminArr.length==0)) Aether.setProperties(Aether.PropAdmin,new Object[]{tEmai});
+          // Nothing is kept of somebody who may not use this server, and who is signed in here already stays so
+          if (!confirmed || !Aether.isAllowed(tEmai))
+          {
+            refused=tEmai==null?"This account":tEmai;
+            message=confirmed?"is not on the list of people who may use this aether.ing. An administrator can add the address under Settings, Allowed Users.":"has no confirmed email address, so it cannot be used to sign in here.";
+            provcall=type;
+            session.setAttribute(OpenIDRefused,Boolean.TRUE);
+            System.out.println("WARN: sign-in refused, "+(confirmed?"the account is not under Allowed Users":"its address is not confirmed")+" ("+provider+")");
+            return;
+          }
           
           session.setAttribute(Aether.SessionEmail,tEmai);
           session.setAttribute(Aether.SessionAccountID,issSubId);
@@ -235,18 +267,7 @@ public class AuthOpenIDBean extends BeanObject
             ing.aether.data.UserSettings.ensureLoaded(issSubId,tEmai);
           }
 
-          boolean isAdmin = false;
-          Object[] adminArr=Aether.getProperties(Aether.PropAdmin);
-          if (adminArr==null || adminArr.length==0)
-          {
-            isAdmin = true;
-            adminArr=new Object[]{tEmai};
-            Aether.setProperties(Aether.PropAdmin,adminArr);
-          } else for (int i=0;i<adminArr.length;i++)
-          {
-            if (adminArr[i].equals(tEmai)) isAdmin = true;
-          }
-          session.setAttribute(Aether.SessionAdmin, isAdmin);
+          session.setAttribute(Aether.SessionAdmin, Aether.isListed(Aether.PropAdmin,tEmai));
           return;
         }catch (IOException e)
         {

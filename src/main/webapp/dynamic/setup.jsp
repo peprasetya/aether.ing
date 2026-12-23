@@ -53,7 +53,7 @@ String redirectUri = httpsUrl + "/authopenid";
       <div class="form-field">
         <div>
           <div class="button btn-primary" id="testLoginBtn">Test Login</div>
-          <p class="admin-note">Successful test login will make this account the Administrator.</p>
+          <p class="admin-note">Successful test login will make this account the Administrator. Others can sign in after you have added them under Settings, Allowed Users.</p>
         </div>
       </div>
       <div></div>

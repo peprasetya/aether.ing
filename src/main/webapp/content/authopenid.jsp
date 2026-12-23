@@ -3,6 +3,10 @@
 <head>
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <link rel="stylesheet" href="/maintemplate.css" />
+<%
+if (bean.getRefused()==null)
+{
+%>
 <script>
 // Login already succeeded server-side by the time this page renders; all that remains
 // is telling the app tab. Never let one failing channel stop the others.
@@ -26,9 +30,12 @@ setTimeout(function()
   }, 400);
 }, 100);
 </script>
+<%
+}
+%>
 </head>
 <body>
-  <div id="signed-in" style="display:none; text-align:center; padding: 40px 20px; margin: auto;">
+  <div id="signed-in" style="<%=bean.getRefused()==null?"display:none; ":""%>text-align:center; padding: 40px 20px; margin: auto;">
     <h1><svg viewBox="0 0 120 120" class="logo">
       <g stroke="currentColor" stroke-width="6" stroke-linecap="round">
         <line x1="20" y1="20" x2="60" y2="40"></line>
@@ -46,10 +53,25 @@ setTimeout(function()
         <circle cx="60" cy="50" r="9"></circle>
       </g>
     </svg> aether.ing</h1>
+<%
+if (bean.getRefused()==null)
+{
+%>
     <h3>Signed in</h3>
     <p>You can close this tab and return to aether.</p>
     <br>
     <div class="button btn-primary" onclick="window.location.href='/'" style="padding: 12px 30px; font-size: 1.1rem;">Continue here</div>
+<%
+} else
+{
+%>
+    <h3>No access</h3>
+    <p><strong><%=ing.aether.web.AjaxText.html(bean.getRefused())%></strong> <%=ing.aether.web.AjaxText.html(bean.getMessage())%></p>
+    <br>
+    <div class="button btn-primary" onclick="window.location.href='/authopenid?provider=<%=ing.aether.beans.BeanObject.url(bean.getProvider())%>'" style="padding: 12px 30px; font-size: 1.1rem;">Use another account</div>
+<%
+}
+%>
   </div>
 </body>
 </html>

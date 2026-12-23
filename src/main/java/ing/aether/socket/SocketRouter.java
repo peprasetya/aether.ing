@@ -39,6 +39,13 @@ public class SocketRouter
     else application.onMessage(text, socket, target);
   }
 
+  // A login was ended from outside, by an administrator: nothing of it stays open
+  public static void endSession(String httpSessionId)
+  {
+    TerminalSocket.closeFor(httpSessionId);
+    AetherWebSocket.closeFor(httpSessionId);
+  }
+
   public static void closed(WebSocket socket)
   {
     String target = (String) socket.getUserProperties().get(TARGET);

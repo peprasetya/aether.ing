@@ -335,6 +335,9 @@ function clearPanel(loading)
 function clearSessionState(keepPanel)
 {
   if (pendingEditReview) resolveEditReview(false, true);
+  // Settings and the like belong to the login that has ended: they do not stay open over the sign-in page
+  const dialog = document.getElementById('dialog');
+  if (dialog && dialog.open) dialog.close();
   const unsaved = documentChanged();
   const kept = keepDraft();
   if (unsaved && kept) showNotification('You are signed out. Your unsaved text is kept in this browser and comes back when you sign in again.', 15000);

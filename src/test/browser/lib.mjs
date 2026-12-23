@@ -70,12 +70,13 @@ async function startModel()
 }
 
 // ---------- Aether ----------
+// Without a model it is a brand-new server: its data folder is empty
 async function startAether(work, modelPort)
 {
   const port = await freePort();
-  const data = join(work, 'data');
+  const data = join(work, modelPort ? 'data' : 'new-' + port);
   mkdirSync(data);
-  writeFileSync(join(data, 'aether.json'), JSON.stringify({ Authentication: [{ Provider: 'G', ClientId: 'test', Secret: 'test', Scope: 'openid' }], Administrators: ['admin@example.org'], LlmProviders: [{ Name: 'Fake', Url: 'http://127.0.0.1:' + modelPort, ApiKey: '' }], InternalModel: ['Fake::scripted'], ModelFilters: ['.*'] }));
+  if (modelPort) writeFileSync(join(data, 'aether.json'), JSON.stringify({ Authentication: [{ Provider: 'G', ClientId: 'test', Secret: 'test', Scope: 'openid' }], Administrators: ['admin@example.org'], LlmProviders: [{ Name: 'Fake', Url: 'http://127.0.0.1:' + modelPort, ApiKey: '' }], InternalModel: ['Fake::scripted'], ModelFilters: ['.*'] }));
   const cp = [join(ROOT, 'build/test-classes'), join(ROOT, 'build/classes'), join(ROOT, 'build/war/WEB-INF/lib/jsch-2.28.4.jar')].join(':');
   const java = spawn('java', ['-cp', cp, 'ing.aether.server.TestServer', join(ROOT, 'build/war'), String(port)], { cwd: data, env: { ...process.env, AETHER_KEY: 'test-key-not-real' }, stdio: ['pipe', 'pipe', 'pipe'] });
   const server = { port, base: 'http://127.0.0.1:' + port, data, log: '' };
@@ -101,6 +102,7 @@ async function startAether(work, modelPort)
   server.login = (user, folder, admin) => ask('login ' + user + ' ' + folder + (admin ? ' admin' : ''));
   server.end = (session) => ask('end ' + session);
   server.wake = () => ask('wake');
+  server.provider = (configuration) => ask('provider ' + configuration);
   server.stop = () => java.kill();
   return server;
 }
@@ -118,9 +120,23 @@ async function startChrome(work)
   return { port, stop: () => chrome.kill() };
 }
 
+// A page with cookies of its own. All others share theirs, like the tabs of one browser: one login for all of them
+async function pageApart(chrome)
+{
+  const { webSocketDebuggerUrl } = await (await fetch('http://127.0.0.1:' + chrome.port + '/json/version')).json();
+  const ws = new WebSocket(webSocketDebuggerUrl);
+  await new Promise((ok, bad) => { ws.onopen = ok; ws.onerror = bad; });
+  const send = (id, method, params) => new Promise((ok) => { ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id === id) ok(d.result); }; ws.send(JSON.stringify({ id, method, params })); });
+  const { browserContextId } = await send(1, 'Target.createBrowserContext', {});
+  const { targetId } = await send(2, 'Target.createTarget', { url: 'about:blank', browserContextId });
+  ws.close();
+  return { id: targetId, webSocketDebuggerUrl: 'ws://127.0.0.1:' + chrome.port + '/devtools/page/' + targetId };
+}
+
+// opts.apart: for another person than the one of the other pages
 export async function openPage(chrome, opts = {})
 {
-  const info = await (await fetch('http://127.0.0.1:' + chrome.port + '/json/new?about:blank', { method: 'PUT' })).json();
+  const info = opts.apart ? await pageApart(chrome) : await (await fetch('http://127.0.0.1:' + chrome.port + '/json/new?about:blank', { method: 'PUT' })).json();
   const ws = new WebSocket(info.webSocketDebuggerUrl);
   await new Promise((ok, bad) => { ws.onopen = ok; ws.onerror = bad; });
   let id = 0;
@@ -152,8 +168,9 @@ export async function openPage(chrome, opts = {})
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
     return r.result.value;
   };
-  // Waits until the expression is true
-  page.until = async (code, ms = 8000) =>
+  // Waits until the expression is true. The limit is long because the server forces what it stores onto the disk: while
+  // other programs keep that busy, a sign-in or an answer of the AI takes many seconds
+  page.until = async (code, ms = 20000) =>
   {
     for (const end = Date.now() + ms; Date.now() < end; await sleep(60)) try { if (await page.eval(code)) return true; } catch (e) {}
     throw new Error('waited in vain for: ' + code);
@@ -167,6 +184,8 @@ export async function openPage(chrome, opts = {})
   };
   page.click = async (sel, count = 1) =>
   {
+    // Without its style sheet a page looks different: a click would miss when that arrives between the two halves of it
+    await page.until('document.readyState === "complete"');
     const p = await page.place(sel);
     for (let i = 1; i <= count; i++) for (const type of ['mousePressed', 'mouseReleased']) await page.send('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: 'left', clickCount: i });
   };
@@ -215,6 +234,7 @@ export async function runAll(filter)
       t.disk = (f) => readFileSync(t.path(f), 'utf8');
       t.write = (f, text) => writeFileSync(t.path(f), text);
       t.page = async (opts = {}) => { const p = await openPage(chrome, opts); await p.cookie(opts.session || t.session, aether.base); pages.push(p); return p; };
+      t.newServer = () => startAether(work);
       t.address = (f) => aether.base + '/tree/Projects/box' + (f ? '/read/Projects/box/' + f : '');
       // A page with the file open and its text loaded
       t.open = async (f, opts) =>
@@ -222,6 +242,8 @@ export async function runAll(filter)
         const p = await t.page(opts);
         await p.goto(t.address(f));
         await p.until(f ? 'typeof openDoc !== "undefined" && openDoc && openDoc.url.endsWith(' + JSON.stringify(f) + ')' : 'document.querySelectorAll("#menu li").length > 0');
+        // The page gives the editor the focus 10 ms after a file has opened: keys pressed before that can go astray
+        await p.eval('new Promise(function(done) { setTimeout(done, 20); })');
         return p;
       };
       model.reply = () => 'Done.';

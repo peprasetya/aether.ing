@@ -430,6 +430,12 @@ public class RunManager
     for (String key : new ArrayList<>(decisionQueues.keySet())) if (key.startsWith(run.runId + "|")) decisionQueues.remove(key);
   }
 
+  // The lists of who may sign in have changed: the AI stops working for whoever is on none any more
+  public static void cancelRefused()
+  {
+    for (AgentRun run : runs.values()) if (run.isActive() && !Aether.isAllowed(run.email)) cancel(run);
+  }
+
   public static void pause(AgentRun run)
   {
     if (run != null && run.isActive()) run.pauseRequested = true;

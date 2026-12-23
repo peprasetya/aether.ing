@@ -174,6 +174,12 @@ public class Scheduler
     RunSession session = session(user, (String) w.get("email"), (String) w.get("login"));
     try
     {
+      // Nothing is done for somebody who may no longer sign in. The schedule stays, in case they may again
+      if (!Aether.isAllowed((String) w.get("email")))
+      {
+        skip(user, id, null);
+        return;
+      }
       SessionTracker.sessionCheck(session);
       List<Map<String, Object>> all = UserSettings.getSchedules(user);
       if (!UserSettings.isLoaded(user))
@@ -220,8 +226,7 @@ public class Scheduler
     session.setAttribute(Aether.SessionAccountID, user);
     session.setAttribute(Aether.SessionEmail, email);
     session.setAttribute(Aether.SessionLoginProvider, login);
-    Object[] admins = Aether.getProperties(Aether.PropAdmin);
-    session.setAttribute(Aether.SessionAdmin, LocalMode.isUser(user) || admins != null && Arrays.asList(admins).contains(email));
+    session.setAttribute(Aether.SessionAdmin, LocalMode.isUser(user) || Aether.isListed(Aether.PropAdmin, email));
     return session;
   }
 

@@ -54,7 +54,7 @@ public class Aether
   public static final String MULTIPART_FORMDATA_TYPE = "multipart/form-data";
   public static final String DEFAULT_TYPE = "text/html; charset=utf-8";
 
-  private static Map<String, Object> data=new HashMap<>();
+  private static volatile Map<String, Object> data=new HashMap<>();
   private static final JSON json = new JSON();
   private static Resources resources;
   private static boolean started=false;
@@ -75,8 +75,7 @@ public class Aether
   
   public static void setProperties(String key, Object[] value)
   {
-    data.put(key,value);
-    saveData();
+    put(key,value);
   }
 
   @SuppressWarnings("unchecked")
@@ -87,8 +86,38 @@ public class Aether
   
   public static void setProperty(String key, Map<String, Object> value)
   {
-    data.put(key,value);
+    put(key,value);
+  }
+
+  // Every request asks who may be signed in: it reads a whole map, never one that is being changed
+  private static synchronized void put(String key, Object value)
+  {
+    Map<String, Object> next=new HashMap<>(data);
+    next.put(key,value);
+    data=next;
     saveData();
+  }
+
+  // Who may sign in, and stay signed in: the administrators and the people under "Allowed Users" in the settings, nobody
+  // else. With --local the printed key lets in, and there is only the person at this computer
+  public static boolean isAllowed(String email)
+  {
+    return LocalMode.isOn() || isListed(PropAdmin,email) || isListed(PropAllowedUsers,email);
+  }
+
+  // Whether an address is on a list of aether.json. Capitals do not matter, but only in plain letters: ignoring case, Java
+  // takes the Turkish ı for an i, and that would be somebody else's address
+  public static boolean isListed(String key, String email)
+  {
+    Object[] list=getProperties(key);
+    if (list==null || email==null) return false;
+    for (Object entry:list)
+    {
+      if (!(entry instanceof String)) continue;
+      String address=((String)entry).trim();
+      if (address.equals(email) || address.equalsIgnoreCase(email) && (address+email).chars().allMatch(c -> c<128)) return true;
+    }
+    return false;
   }
 
   @SuppressWarnings("unchecked")

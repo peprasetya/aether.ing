@@ -3,10 +3,13 @@ package ing.aether.beans;
 import java.util.*;
 import java.util.regex.Pattern;
 
+import ing.aether.Command;
 import ing.aether.CommandRegister;
 import ing.aether.Aether;
 import ing.aether.data.UserSettings;
 import ing.aether.tools.ai.LlmProviders;
+import ing.aether.tools.ai.run.RunManager;
+import ing.aether.web.SessionStore;
 
 @CommandRegister(value=SettingBean.COMMAND,accessType=1,createSession=true,preventCache=true,postOnly=true)
 @CommandRegister(value=SettingBean.CMDProvider,accessType=1,createSession=true,preventCache=true,postOnly=true)
@@ -241,27 +244,37 @@ public class SettingBean extends BeanObject
         message = "Monitoring stopped";
       }
     }
-    else if ("addAdmin".equals(action) && value!=null && !value.isEmpty())
+    else if (("addAdmin".equals(action) || "addAllowed".equals(action)) && value!=null && !value.isEmpty())
     {
-      addProperty(Aether.PropAdmin,value);
-      success=true;
-      message="Admin added";
+      boolean admin="addAdmin".equals(action);
+      String people=admin?Aether.PropAdmin:Aether.PropAllowedUsers;
+      value=value.trim();
+      if (!value.matches("[^\\s,;@]+@[^\\s,;@]+")) message="Please enter one email address";
+      else if (Aether.isListed(people,value)) message=value+" is on the list already";
+      else
+      {
+        addProperty(people,value);
+        success=true;
+        message=admin?"Admin added":"User added to allowed list";
+      }
     }
     else if ("removeAdmin".equals(action) && value!=null)
     {
-      removeProperty(Aether.PropAdmin,value);
-      success=true;
-      message="Admin removed";
-    }
-    else if ("addAllowed".equals(action) && value!=null && !value.isEmpty())
-    {
-      addProperty(Aether.PropAllowedUsers,value);
-      success=true;
-      message="User added to allowed list";
+      // Without one, the next to sign in would become the administrator, whoever it is
+      Object[] current=Aether.getProperties(Aether.PropAdmin);
+      if (current==null || current.length<=1) message="Cannot remove the last administrator";
+      else
+      {
+        removeProperty(Aether.PropAdmin,value);
+        signOutRefused();
+        success=true;
+        message="Admin removed";
+      }
     }
     else if ("removeAllowed".equals(action) && value!=null)
     {
       removeProperty(Aether.PropAllowedUsers,value);
+      signOutRefused();
       success=true;
       message="User removed from allowed list";
     }
@@ -282,7 +295,21 @@ public class SettingBean extends BeanObject
       message="Model filter removed";
     }
 
+    // Whoever took their own address off the lists is signed out with it
+    if (!SessionStore.alive(session))
+    {
+      account=null;
+      command=Command.getCommand(CMDWelcome);
+      return;
+    }
     loadProperties();
+  }
+
+  // Taking somebody off a list counts at once, not at their next sign-in
+  private static void signOutRefused()
+  {
+    SessionStore.endRefused();
+    RunManager.cancelRefused();
   }
 
   private void loadProperties()

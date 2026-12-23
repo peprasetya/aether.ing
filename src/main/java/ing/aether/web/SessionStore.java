@@ -79,6 +79,12 @@ public class SessionStore
       return attributes.get(Aether.SessionAccountID) != null;
     }
 
+    // Signed in once, but not, or no longer, one of those who may
+    boolean refused()
+    {
+      return loggedIn() && !Aether.isAllowed((String) attributes.get(Aether.SessionEmail));
+    }
+
     boolean expired(long now)
     {
       if (maxInactive >= 0 && now - lastAccessed > maxInactive * 1000L) return true;
@@ -180,7 +186,8 @@ public class SessionStore
     session.attributes.clear();
   }
 
-  // The session a request's Cookie header names, if it still lives; a request counts as use
+  // The session a request's Cookie header names, if it still lives; a request counts as use. Every request and every
+  // socket gets its session here, so this is where a login ends whose user may no longer be signed in
   public static WebSession find(String cookieHeader)
   {
     String id = cookieValue(cookieHeader, COOKIE);
@@ -188,7 +195,7 @@ public class SessionStore
     Stored session = sessions.get(id);
     if (session == null) return null;
     long now = System.currentTimeMillis();
-    if (session.expired(now))
+    if (session.expired(now) || session.refused())
     {
       end(session);
       save();
@@ -196,6 +203,21 @@ public class SessionStore
     }
     session.lastAccessed = now;
     return session;
+  }
+
+  // The lists of who may sign in have changed: whoever is on none any more is signed out now, in every browser, with the
+  // sockets and the terminal that are open
+  public static void endRefused()
+  {
+    boolean ended = false;
+    for (Stored session : new ArrayList<>(sessions.values()))
+    {
+      if (!session.refused()) continue;
+      end(session);
+      ing.aether.socket.SocketRouter.endSession(session.id);
+      ended = true;
+    }
+    if (ended) save();
   }
 
   public static boolean alive(WebSession session)

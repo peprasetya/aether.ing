@@ -127,9 +127,12 @@
 
     <div class="settings-section">
       <h3>Allowed Users</h3>
-      <ul class="settings-list">
 <%
   String[] allowed = bean.getAllowedUsers();
+%>
+      <p class="admin-note">Only the people on this list and the administrators can sign in. Whoever you remove is signed out at once.<%=allowed.length == 0 ? " Nobody is on it yet." : ""%></p>
+      <ul class="settings-list">
+<%
   for (String user : allowed) {
 %>
         <li>
