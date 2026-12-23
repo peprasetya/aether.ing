@@ -11,14 +11,23 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import ing.aether.Aether;
+import ing.aether.SessionTracker;
+import ing.aether.data.GoogleDriveProvider;
+import ing.aether.data.UserSettings;
+import ing.aether.test.StorageTests.FakeDrive;
 import ing.aether.tools.JSON;
 import ing.aether.tools.VibedCrypto;
 
@@ -140,6 +149,111 @@ public class SettingsTests
       }
       finally { Files.setPosixFilePermissions(protectedFolder, PosixFilePermissions.fromString("rwxr-xr-x")); }
     });
+  }
+
+  private interface Change
+  {
+    void make() throws Exception;
+  }
+
+  // The same text for the same settings, in whatever order they lie and however their lists are kept
+  private static String plain(Object value)
+  {
+    if (value instanceof Map)
+    {
+      Map<String, String> sorted = new TreeMap<>();
+      ((Map<?, ?>) value).forEach((k, v) -> sorted.put(String.valueOf(k), plain(v)));
+      return sorted.toString();
+    }
+    if (value instanceof Object[]) return plain(Arrays.asList((Object[]) value));
+    if (value instanceof Collection) return ((Collection<?>) value).stream().map(SettingsTests::plain).collect(Collectors.joining(", ", "[", "]"));
+    return String.valueOf(value);
+  }
+
+  private static Map<String, Object> entry(String key, String name)
+  {
+    return new HashMap<>(Map.of(key, name, "type", "ssh", "host", "127.0.0.1", "user", "me", "url", "http://127.0.0.1:9/" + name));
+  }
+
+  // A user's own settings lie in their Google Drive, and that may not take a change. What Aether goes by is what lies there
+  public static void whatTheDriveDidNotTakeDoesNotCount() throws Exception
+  {
+    String user = "unit|own", email = "own@example.org", key = "Google Drive " + email;
+    ing.aether.tools.ai.run.RunSession session = new ing.aether.tools.ai.run.RunSession("own", null);
+    session.setAttribute(Aether.SessionAccountID, user);
+    SessionTracker.setSessionData(session, new HashMap<>());
+    FakeDrive drive = new FakeDrive();
+    SessionTracker.registerProvider(user, key, new GoogleDriveProvider(email, key, drive, key));
+    java.io.PrintStream console = System.out;
+    System.setOut(new java.io.PrintStream(java.io.OutputStream.nullOutputStream()));
+    try
+    {
+      UserSettings.ensureLoaded(user, email);
+      String file = (String) SessionTracker.getUserData(user).get(UserSettings.KEY_SETTINGS_FILE_ID);
+      java.util.concurrent.Callable<String> here = () -> plain(SessionTracker.getUserData(user).get(UserSettings.KEY_SETTINGS)), there = () -> plain(new JSON().parse(new JSON.ReaderSource(new StringReader(new String(drive.contents.get(file), StandardCharsets.UTF_8)))));
+      Map<String, Change> changes = new LinkedHashMap<>();
+      changes.put("a storage", () -> UserSettings.addProvider(user, email, entry("name", "box"), null));
+      changes.put("a storage of the same name", () ->
+      {
+        Map<String, Object> other = entry("name", "box");
+        other.put("host", "127.0.0.2");
+        UserSettings.addProvider(user, email, other, "");
+      });
+      changes.put("a Dropbox", () -> UserSettings.addDropbox(user, email, "Drop", "me@example.org", ""));
+      changes.put("an MCP server", () -> UserSettings.addMcpServer(user, entry("name", "docs"), ""));
+      changes.put("another MCP server", () -> UserSettings.addMcpServer(user, entry("name", "more"), null));
+      changes.put("a schedule", () -> UserSettings.saveSchedules(user, List.of(entry("id", "early"), entry("id", "late"))));
+      changes.put("a schedule switched off", () ->
+      {
+        List<Map<String, Object>> all = UserSettings.getSchedules(user);
+        all.get(0).put("enabled", false);
+        UserSettings.saveSchedules(user, all);
+      });
+      changes.put("a browser to notify", () -> UserSettings.addPushSubscription(user, entry("endpoint", "https://push.example.org/1")));
+      changes.put("an MCP server removed", () -> UserSettings.removeMcpServer(user, "docs"));
+      changes.put("a storage removed", () -> UserSettings.removeProvider(user, "box"));
+      changes.put("a Dropbox removed", () -> UserSettings.removeProvider(user, "Drop"));
+      for (Map.Entry<String, Change> change : changes.entrySet())
+      {
+        String before = there.call(), error = null;
+        drive.refuse = true;
+        try { change.getValue().make(); } catch (Exception e) { error = e.getMessage(); }
+        same(error, "The settings could not be stored", change.getKey());
+        same(here.call(), before, change.getKey() + ", not taken by the Drive");
+        same(there.call(), before, change.getKey() + ", in the Drive");
+        drive.refuse = false;
+        change.getValue().make();
+        check(!there.call().equals(before), change.getKey() + " is stored");
+        same(here.call(), there.call(), change.getKey());
+      }
+      // An access token lies in another file, encrypted. No server was started here, so there is no key for that: an entry
+      // whose token cannot be stored is not added
+      String stored = there.call();
+      for (Change late : List.<Change>of(() -> UserSettings.addDropbox(user, email, "Late", "", "token"), () -> UserSettings.addMcpServer(user, entry("name", "late"), "token")))
+      {
+        String error = null;
+        try { late.make(); } catch (Exception e) { error = e.getMessage(); }
+        same(error, "the server has no key to encrypt the access tokens with", "an entry with a token");
+        same(here.call() + there.call(), stored + stored, "after an entry with a token");
+      }
+      same(UserSettings.getMcpServers(user).size() + " " + UserSettings.getProviders(user).size() + " " + UserSettings.getSchedules(user).size(), "1 0 2", "what is left");
+      // What has happened somewhere else already counts here, stored or not: a voice that was added to the library or taken
+      // out of it, and a browser that has gone. It is stored with the next change
+      UserSettings.addVoice(user, "Anna");
+      drive.refuse = true;
+      String refused = null;
+      try { UserSettings.addVoice(user, "Bert"); } catch (Exception e) { refused = e.getMessage(); }
+      same(refused, "The settings could not be stored", "a voice");
+      UserSettings.removeVoice(user, "Anna");
+      UserSettings.removePushSubscription(user, "https://push.example.org/1");
+      same(UserSettings.getVoices(user) + " " + UserSettings.getPushSubscriptions(user).size(), "[Bert] 0", "here");
+      check(there.call().contains("Anna") && there.call().contains("push.example.org") && !there.call().contains("Bert"), "the Drive has the old ones");
+      drive.refuse = false;
+      UserSettings.addVoice(user, "Cleo");
+      same(here.call(), there.call(), "stored with the next change");
+      same(UserSettings.getVoices(user).toString(), "[Bert, Cleo]", "their voices");
+    }
+    finally { System.setOut(console); }
   }
 
   // A server that does nothing but save its settings. It is killed from outside, in the middle of it

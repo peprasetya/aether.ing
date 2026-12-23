@@ -10,6 +10,7 @@ const project = async (t) =>
 test('a schedule runs while nobody is signed in', async (t) =>
 {
   t.model.reply = (a, tools) => tools ? 'The summary is written.' : JSON.stringify(a.messages).includes('morning job') ? { tool: 'createFile', args: { path: 'summary.md', content: '# Today\n' } } : 'Hello.';
+  await t.aether.drive(t.user, 'open');
   const p = await t.open('README.md');
   await p.until('ws && ws.readyState === 1 && document.getElementById("model-select").options.length > 0');
   await p.eval('document.getElementById("agent-select").value="general";onAgentChange();document.getElementById("chat-input").value="hello";sendChatMessage()');
@@ -18,8 +19,8 @@ test('a schedule runs while nobody is signed in', async (t) =>
   await p.until('document.getElementById("schedule-prompt")');
   await p.eval('document.getElementById("schedule-name").value="Morning";document.getElementById("schedule-prompt").value="morning job: write <b>summary</b>";document.getElementById("schedule-agent").value="vibe-coders";document.getElementById("schedule-edits").checked=true');
   await p.click('#dialog form button[type=submit]');
-  // No Google Drive stands behind the test user, so the settings stay in memory: the error says so, the list has it
   await p.until('document.querySelector("#dialog .provider-msg")');
+  same(await p.eval('document.querySelector("#dialog .provider-msg").innerText'), 'Schedule added');
   const row = await p.eval('(document.querySelector(".schedule-row")||{}).innerText || document.querySelector("#dialog .provider-msg").innerText');
   check(/Morning · box\s+daily at 07:00 · next: \w+ \d+ \w+, 07:00 · may change files/.test(row), row);
   await p.goto('about:blank');
@@ -40,6 +41,7 @@ test('a schedule runs while nobody is signed in', async (t) =>
 test('a schedule does nothing for somebody who may no longer sign in', async (t) =>
 {
   t.model.reply = (a, tools) => tools ? 'Done.' : JSON.stringify(a.messages).includes('evening job') ? { tool: 'createFile', args: { path: 'evening.md', content: 'x' } } : 'Hello.';
+  await t.aether.drive(t.user, 'open');
   const p = await t.open('README.md');
   await p.eval('showDialog("schedule","")');
   await p.until('document.getElementById("schedule-prompt")');

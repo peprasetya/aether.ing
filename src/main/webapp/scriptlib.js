@@ -52,7 +52,7 @@ function makeRequest(url,data,savingState,callback)
   httpRequest.send(data);
 }
 
-function ajaxSubmit(url,form,saveState)
+function ajaxSubmit(url,form,saveState,callback)
 {
   var eleme=form.elements;
   var data='';
@@ -76,7 +76,7 @@ function ajaxSubmit(url,form,saveState)
     	data+=item.name+'='+encodeURIComponent(item.value)+'&';
     }
   }
-  makeRequest(url,data,saveState);
+  makeRequest(url,data,saveState,callback);
   return false;
 }
 
@@ -360,7 +360,8 @@ function clearSessionState(keepPanel)
   window.expandTarget = null;
   showView('browser');
   if (!keepPanel) clearPanel(false);
-  // The next user of this page gets a connection and a chat of their own
+  // The next user of this page gets a connection, a terminal and a chat of their own
+  closeTerminal();
   webDisconnect();
   renderChatHistory(null);
 }
@@ -7017,6 +7018,29 @@ function connectTerminal()
   termWs.onclose = function() { termWs = null; };
 }
 
+// The login has ended: the shell goes with it, and so does everything it has shown
+function closeTerminal()
+{
+  document.getElementById('terminal').classList.remove('open');
+  document.getElementById('term-title').textContent = 'Terminal';
+  if (termWs)
+  {
+    termWs.onmessage = null;
+    termWs.onclose = null;
+    termWs.close();
+  }
+  if (term) term.dispose();
+  termWs = null;
+  term = null;
+  termFit = null;
+  termSegments = [];
+  termCurSeg = null;
+  termInputLine = '';
+  termBootSeen = false;
+  clearTerminalContext();
+  document.getElementById('terminal-attach-text').textContent = '';
+}
+
 function fitTerminal()
 {
   var drawer = document.getElementById('terminal');
@@ -9776,9 +9800,13 @@ function describeTree()
 function fitAppHeight()
 {
   const vv = window.visualViewport;
-  const height = vv ? Math.min(vv.height, window.innerHeight) : window.innerHeight;
-  document.documentElement.style.setProperty('--app-height', Math.round(height) + 'px');
+  const height = Math.round(vv ? Math.min(vv.height, window.innerHeight) : window.innerHeight) + 'px';
+  const style = document.documentElement.style, changed = style.getPropertyValue('--app-height') !== height;
+  style.setProperty('--app-height', height);
   if (window.scrollY || document.documentElement.scrollTop) window.scrollTo(0, 0);
+  // The setup page has fields too, and scrolls: the one with the cursor must not end up below the new edge
+  const field = document.activeElement;
+  if (changed && field && field.matches('#panel input')) field.scrollIntoView({block: 'nearest'});
 }
 
 fitAppHeight();

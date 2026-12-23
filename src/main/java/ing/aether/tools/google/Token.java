@@ -28,6 +28,7 @@ public class Token
   private String refreshToken=null;
   private String accessToken=null;
   private String lastTokenMessage=null;
+  private String lastError=null;
   private long tokenExpire=0;
   private final JSON json = new JSON();
 
@@ -147,6 +148,7 @@ System.out.println(result);
         String body = new String(es.readAllBytes(), StandardCharsets.UTF_8);
         System.err.println("ERROR_STREAM: " + body);
         Object error = ((Map<String, Object>) json.parse(new JSON.ReaderSource(new StringReader(body)))).get("error");
+        if (error instanceof String) lastError = (String) error;
         if (error instanceof Map && ((Map<String, Object>) error).get("message") != null) text += " (" + ((Map<String, Object>) error).get("message") + ")";
       }
     }
@@ -380,11 +382,19 @@ System.out.println(result);
     return accessToken!=null;
   }
   
+  // Whether Google itself said that the permission is worth nothing any more. No answer, or one about something else
+  // (too many requests, a wrong secret of this server), says nothing about it
+  public boolean isRefused()
+  {
+    return "invalid_grant".equals(lastError) || "unauthorized_client".equals(lastError);
+  }
+
   public String getLastAccessMessage() {return lastTokenMessage;}
     
   public String refreshToken(String refreshToken)
   {
     this.refreshToken=refreshToken;
+    lastError=null;
     String rst=httpPost(APIOAuth+"token","refresh_token="+refreshToken+"&client_id="+clientId+"&client_secret="+clientSecret+"&grant_type=refresh_token",ContentTypeURLEncoded,false);
     grabAccessToken(rst);
     return rst;

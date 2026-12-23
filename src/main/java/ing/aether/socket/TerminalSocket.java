@@ -82,6 +82,8 @@ public class TerminalSocket
     term.stdin = term.channel.getOutputStream();
     term.channel.connect(15000);
     terms.put(httpSession.getId(), term);
+    // Signed out while it was connecting: nobody else would end it
+    if (ing.aether.web.SessionStore.ended(httpSession)) { closeFor(httpSession.getId()); return; }
 
     // Shell integration: cd into the project and hook precmd so the client learns exit code + cwd
     // per command via OSC 7770. Works in bash and zsh; other shells just print one error and go on.

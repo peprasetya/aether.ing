@@ -125,7 +125,8 @@ public class AuthOpenIDBean extends BeanObject
   private String refused=null;
   private boolean signedIn=false;
   
-  // Whether the provider has confirmed who it is. Without that the window must not say so, whatever the reason
+  // Whether the provider has confirmed who it is. Without that the window must not say so, whatever the reason. Where
+  // the reason is this server and not the provider, getMessage has it
   public boolean isSignedIn()
   {
     return signedIn;
@@ -242,8 +243,14 @@ public class AuthOpenIDBean extends BeanObject
           // An address the provider has not confirmed may be anybody's
           boolean confirmed=tEmai!=null && (!idClaim.containsKey(KeyEmailVerified) || "true".equals(String.valueOf(idClaim.get(KeyEmailVerified))));
           Object[] adminArr=Aether.getProperties(Aether.PropAdmin);
-          // On a new server the first to sign in becomes the administrator
-          if (confirmed && (adminArr==null || adminArr.length==0)) Aether.setProperties(Aether.PropAdmin,new Object[]{tEmai});
+          // On a new server the first to sign in becomes the administrator, but only for good: otherwise the server would
+          // belong to whoever is the first after its next start
+          if (confirmed && (adminArr==null || adminArr.length==0)) try { Aether.save(Map.of(Aether.PropAdmin,new Object[]{tEmai})); }
+          catch (IOException e)
+          {
+            message="The first to sign in becomes the administrator of a new server, but that could not be saved: "+e.getMessage()+".";
+            return;
+          }
           // Nothing is kept of somebody who may not use this server, and who is signed in here already stays so
           if (!confirmed || !Aether.isAllowed(tEmai))
           {
@@ -276,7 +283,11 @@ public class AuthOpenIDBean extends BeanObject
           String refreshToken=(String)userData.get(SessionTracker.KEY_REFRESH_TOKEN);
           if (refreshToken!=null && tEmai!=null)
           {
-            SessionTracker.registerGoogleProvider(issSubId,tEmai,refreshToken);
+            boolean connected=SessionTracker.registerGoogleProvider(issSubId,tEmai,refreshToken);
+            // Just given: stored now, not only when the last login ends. It counts without that too, because nothing works
+            // without the Drive. Only what Google refuses is not kept
+            if (tokens.containsKey("refresh_token") && userData.containsKey(SessionTracker.KEY_REFRESH_TOKEN)) try { SessionTracker.saveUserJsonData(issSubId,userData); }
+            catch (IOException e) { if (connected) ing.aether.socket.AetherWebSocket.notifyNextPage(session,"Google Drive is connected, but only until you sign out or the server restarts: "+e.getMessage()+"."); }
             ing.aether.data.UserSettings.ensureLoaded(issSubId,tEmai);
           }
 

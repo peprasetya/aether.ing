@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { check, same, sleep, test } from './lib.mjs';
 
 const width = (id) => 'document.getElementById("' + id + '").offsetWidth';
@@ -63,4 +64,42 @@ test('buttons are large enough for a finger', async (t) =>
   same(await p.eval('Array.from(document.querySelectorAll(".explorer-action-btn")).filter(b=>b.offsetParent && (b.offsetWidth<40||b.offsetHeight<40)).length'), 0);
   check(await p.eval('document.querySelector("#pane-files .pane-header").scrollWidth <= 391'), 'the explorer\'s buttons fit');
   check(await p.eval('document.querySelector("#pane-chat .pane-header").scrollWidth <= 391'), 'the chat\'s buttons fit');
+});
+
+test('the closed terminal is out of reach, and a low screen shows all of the start page', async (t) =>
+{
+  const p = await t.open('README.md');
+  await p.until('ws && ws.readyState === 1 && document.getElementById("model-select").options.length > 0');
+  await p.eval('document.getElementById("chat-input").focus()');
+  for (let i = 1; i < 8; i++)
+  {
+    await p.key('Tab');
+    await sleep(60);
+    same(await p.eval('document.getElementById("workspace").scrollTop + " " + !!document.activeElement.closest("#terminal")'), '0 false', 'Tab ' + i);
+  }
+  // It slides up, and then its buttons can be used
+  const drawer = 'document.getElementById("terminal")', at = '(function(){var r=' + drawer + '.getBoundingClientRect(),e=document.elementFromPoint(r.left+r.width/2,r.top+40);return !!e&&!!e.closest("#terminal")&&Math.round(r.bottom)===innerHeight})()';
+  check(!await p.eval(at));
+  await p.eval(drawer + '.classList.add("open")');
+  same(await p.eval('getComputedStyle(' + drawer + ').visibility'), 'visible', 'at once, not when it has arrived');
+  await p.until(at);
+  check(await p.eval('(function(){var b=document.getElementById("term-ai-monitor");b.focus();return document.activeElement===b})()'));
+  await p.eval(drawer + '.classList.remove("open")');
+  same(await p.eval('getComputedStyle(' + drawer + ').visibility'), 'visible', 'until it is down');
+  await p.until('getComputedStyle(' + drawer + ').visibility === "hidden"');
+
+  // A phone held sideways
+  const q = await t.open('README.md', { size: [844, 390, true] });
+  for (const f of ['docs/ideas.md', 'src/app.js'])
+  {
+    await q.eval('openFile("Projects/box/' + f + '")');
+    await q.until('openDoc && openDoc.url.endsWith("' + f + '")');
+  }
+  await q.eval('closeDocument()');
+  await q.until('document.querySelectorAll(".start-page .search-hit").length > 2');
+  await q.eval('document.getElementById("workspace").scrollTo({left:innerWidth,behavior:"instant"})');
+  const last = '(function(){var h=document.querySelectorAll(".start-page .search-hit"),e=h[h.length-1],r=e.getBoundingClientRect();return [r.top+2,r.bottom-2].every(function(y){return e.contains(document.elementFromPoint(r.left+r.width/2,y))})})()';
+  for (let i = 0; i < 6 && !await q.eval(last); i++) await q.scroll(100);
+  check(await q.eval(last), 'the last file cannot be reached');
+  if (process.env.SHOTS) await q.shot(join(process.env.SHOTS, 'start-page-sideways.png'));
 });

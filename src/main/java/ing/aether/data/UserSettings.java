@@ -8,6 +8,7 @@ import ing.aether.tools.JSON;
 
 import com.jcraft.jsch.*;
 
+import ing.aether.Aether;
 import ing.aether.LocalMode;
 import ing.aether.SessionTracker;
 import ing.aether.tools.google.Drive;
@@ -161,8 +162,7 @@ public class UserSettings
     sshKey.put("type", "rsa");
     sshKey.put("privateKey", prv.toString(StandardCharsets.UTF_8));
     sshKey.put("publicKey", pub.toString(StandardCharsets.UTF_8).trim());
-    settings.put("sshKey", sshKey);
-    save(issSubId);
+    save(issSubId, "sshKey", sshKey);
     return sshKey;
   }
 
@@ -179,12 +179,12 @@ public class UserSettings
       verifyKeyAuth(cfg, sshKey);
     }
 
-    List<Map<String, Object>> providers = providerList(settings);
+    List<Map<String, Object>> providers = getProviders(issSubId);
     String name = str(cfg.get("name"));
     for (Map<String, Object> p : providers) if (name.equals(str(p.get("name"))) && "dropbox".equals(str(p.get("type")))) throw new Exception("You already have a Dropbox named \"" + name + "\"; choose another name.");
     providers.removeIf(p -> name.equals(str(p.get("name"))));
     providers.add(cfg);
-    save(issSubId);
+    save(issSubId, "providers", providers);
 
     SessionTracker.unregisterProvider(issSubId, providerKey(name));
     registerOne(issSubId, email, cfg, sshKey);
@@ -194,14 +194,14 @@ public class UserSettings
   {
     Map<String, Object> settings = getSettings(issSubId);
     if (settings == null) throw new Exception("User settings not loaded");
-    List<Map<String, Object>> providers = providerList(settings);
+    List<Map<String, Object>> providers = getProviders(issSubId);
     Map<String, Object> found = null;
     for (Map<String, Object> p : providers) if (name.equals(str(p.get("name")))) found = p;
     if (found == null) throw new Exception("Provider not found: " + name);
     providers.remove(found);
-    save(issSubId);
+    if ("dropbox".equals(str(found.get("type")))) save(issSubId, "providers", providers, SessionTracker.KEY_DROPBOX_TOKENS, name, null);
+    else save(issSubId, "providers", providers);
     SessionTracker.unregisterProvider(issSubId, providerKey(found));
-    if ("dropbox".equals(str(found.get("type")))) setToken(issSubId, SessionTracker.KEY_DROPBOX_TOKENS, name, null);
   }
 
   // ---------- MCP servers ({name, url, trusted}); a server's access token is not here but in the .vibed file ----------
@@ -227,9 +227,7 @@ public class UserSettings
     List<Map<String, Object>> servers = getMcpServers(issSubId);
     servers.removeIf(s -> name.equals(str(s.get("name"))));
     servers.add(cfg);
-    settings.put("mcpServers", servers);
-    save(issSubId);
-    setMcpToken(issSubId, name, token);
+    save(issSubId, "mcpServers", servers, SessionTracker.KEY_MCP_TOKENS, name, token);
   }
 
   public static synchronized void removeMcpServer(String issSubId, String name) throws Exception
@@ -238,19 +236,12 @@ public class UserSettings
     if (settings == null) throw new Exception("User settings not loaded");
     List<Map<String, Object>> servers = getMcpServers(issSubId);
     if (!servers.removeIf(s -> name.equals(str(s.get("name"))))) throw new Exception("MCP server not found: " + name);
-    settings.put("mcpServers", servers);
-    save(issSubId);
-    setMcpToken(issSubId, name, null);
+    save(issSubId, "mcpServers", servers, SessionTracker.KEY_MCP_TOKENS, name, null);
   }
 
   public static String getMcpToken(String issSubId, String name)
   {
     return getToken(issSubId, SessionTracker.KEY_MCP_TOKENS, name);
-  }
-
-  private static void setMcpToken(String issSubId, String name, String token)
-  {
-    setToken(issSubId, SessionTracker.KEY_MCP_TOKENS, name, token);
   }
 
   // A token of the given kind (a key of the .vibed file that holds a map from name to token)
@@ -263,19 +254,6 @@ public class UserSettings
     return token instanceof String && !((String) token).isEmpty() ? (String) token : null;
   }
 
-  // Written to the encrypted file at once: it is otherwise only saved when the user's last session ends
-  @SuppressWarnings("unchecked")
-  private static void setToken(String issSubId, String kind, String name, String token)
-  {
-    Map<String, Object> userData = SessionTracker.getUserData(issSubId);
-    if (userData == null) return;
-    Map<String, Object> tokens = userData.get(kind) instanceof Map ? new HashMap<>((Map<String, Object>) userData.get(kind)) : new HashMap<>();
-    boolean changed = token == null || token.isEmpty() ? tokens.remove(name) != null : !token.equals(tokens.put(name, token));
-    if (!changed) return;
-    userData.put(kind, tokens);
-    SessionTracker.saveUserJsonData(issSubId, userData);
-  }
-
   // ---------- Dropbox ({type: "dropbox", name, account}); the refresh token is in the .vibed file ----------
 
   // After the user allowed the connection at Dropbox (AuthDropboxBean)
@@ -283,7 +261,7 @@ public class UserSettings
   {
     Map<String, Object> settings = getSettings(issSubId);
     if (settings == null) throw new Exception("User settings not loaded (is Google Drive reachable?)");
-    List<Map<String, Object>> providers = providerList(settings);
+    List<Map<String, Object>> providers = getProviders(issSubId);
     for (Map<String, Object> p : providers) if (name.equals(str(p.get("name"))) && !"dropbox".equals(str(p.get("type")))) throw new Exception("You already have a storage named \"" + name + "\"; choose another name.");
     Map<String, Object> cfg = new HashMap<>();
     cfg.put("type", "dropbox");
@@ -291,8 +269,7 @@ public class UserSettings
     cfg.put("account", account == null ? "" : account);
     providers.removeIf(p -> name.equals(str(p.get("name"))));
     providers.add(cfg);
-    save(issSubId);
-    setToken(issSubId, SessionTracker.KEY_DROPBOX_TOKENS, name, refreshToken);
+    save(issSubId, "providers", providers, SessionTracker.KEY_DROPBOX_TOKENS, name, refreshToken);
     SessionTracker.unregisterProvider(issSubId, providerKey(cfg));
     registerOne(issSubId, email, cfg, null);
   }
@@ -317,8 +294,7 @@ public class UserSettings
     List<Map<String, Object>> subs = getPushSubscriptions(issSubId);
     subs.removeIf(s -> String.valueOf(s.get("endpoint")).equals(String.valueOf(sub.get("endpoint"))));
     subs.add(sub);
-    settings.put("pushSubscriptions", subs);
-    save(issSubId);
+    save(issSubId, "pushSubscriptions", subs);
   }
 
   public static synchronized void removePushSubscription(String issSubId, String endpoint)
@@ -328,7 +304,7 @@ public class UserSettings
     List<Map<String, Object>> subs = getPushSubscriptions(issSubId);
     if (!subs.removeIf(s -> String.valueOf(s.get("endpoint")).equals(endpoint))) return;
     settings.put("pushSubscriptions", subs);
-    try { save(issSubId); } catch (Exception e) { System.out.println("UserSettings: push subscription removal not saved: " + e.getMessage()); }
+    try { save(issSubId, "pushSubscriptions", subs); } catch (Exception e) { System.out.println("UserSettings: push subscription removal not saved: " + e.getMessage()); }
   }
 
   // Whether the settings could be read; before that every list here is empty
@@ -338,7 +314,7 @@ public class UserSettings
   }
 
   // AI runs that start by themselves (see Scheduler): {id, name, prompt, agent, model, thinking, workingDir, days, time,
-  // zone, edits, enabled, server, last, lastRun}
+  // zone, edits, enabled, server, last, lastRun}. These are copies: a change counts with saveSchedules
   @SuppressWarnings("unchecked")
   public static List<Map<String, Object>> getSchedules(String issSubId)
   {
@@ -347,7 +323,7 @@ public class UserSettings
     if (settings == null) return out;
     Object kept = settings.get("schedules");
     Iterable<?> iter = kept instanceof Object[] ? Arrays.asList((Object[]) kept) : kept instanceof Iterable ? (Iterable<?>) kept : null;
-    if (iter != null) for (Object o : iter) if (o instanceof Map && ((Map<String, Object>) o).get("id") != null) out.add((Map<String, Object>) o);
+    if (iter != null) for (Object o : iter) if (o instanceof Map && ((Map<String, Object>) o).get("id") != null) out.add(new HashMap<>((Map<String, Object>) o));
     return out;
   }
 
@@ -355,8 +331,7 @@ public class UserSettings
   {
     Map<String, Object> settings = getSettings(issSubId);
     if (settings == null) throw new Exception("User settings not loaded (is Google Drive reachable?)");
-    settings.put("schedules", new ArrayList<>(schedules));
-    save(issSubId);
+    save(issSubId, "schedules", new ArrayList<>(schedules));
   }
 
   public static synchronized void noteScheduleRun(String issSubId, String id, String runId)
@@ -389,8 +364,9 @@ public class UserSettings
     List<String> voices = getVoices(issSubId);
     if (voices.contains(voice)) return;
     voices.add(voice);
+    // The voice is in the library already: it is theirs to delete, also while this is not stored
     settings.put("voices", voices);
-    save(issSubId);
+    save(issSubId, "voices", voices);
   }
 
   public static synchronized void removeVoice(String issSubId, String voice)
@@ -400,21 +376,53 @@ public class UserSettings
     List<String> voices = getVoices(issSubId);
     if (!voices.remove(voice)) return;
     settings.put("voices", voices);
-    try { save(issSubId); } catch (Exception e) { System.out.println("UserSettings: voice removal not saved: " + e.getMessage()); }
+    try { save(issSubId, "voices", voices); } catch (Exception e) { System.out.println("UserSettings: voice removal not saved: " + e.getMessage()); }
   }
 
+  // A change counts when it is stored. Otherwise the settings are what they were, and the exception says why. What has
+  // happened already in any case (a voice in the library, a browser that is gone) the caller has put there before
+  private static void save(String issSubId, String key, Object value) throws Exception
+  {
+    Map<String, Object> settings = getSettings(issSubId);
+    if (settings == null) throw new Exception("Settings not loaded");
+    Map<String, Object> next = new HashMap<>(settings);
+    next.put(key, value);
+    store(issSubId, next);
+    settings.put(key, value);
+  }
+
+  // The same for an entry with an access token of its own (null or empty: it has none). That lies in the .vibed file, under
+  // the kind and the entry's name. Both are stored, or everything is what it was. The token goes first: one that nothing
+  // belongs to does no harm if the server stops in between, but an entry without its token does not work
   @SuppressWarnings("unchecked")
-  private static void save(String issSubId) throws Exception
+  private static void save(String issSubId, String key, Object value, String kind, String name, String token) throws Exception
   {
     Map<String, Object> userData = SessionTracker.getUserData(issSubId);
     if (userData == null) throw new Exception("No user data cache");
-    Map<String, Object> settings = (Map<String, Object>) userData.get(KEY_SETTINGS);
+    Map<String, Object> tokens = userData.get(kind) instanceof Map ? new HashMap<>((Map<String, Object>) userData.get(kind)) : new HashMap<>();
+    boolean changed = token == null || token.isEmpty() ? tokens.remove(name) != null : !token.equals(tokens.put(name, token));
+    if (changed) SessionTracker.saveUserJsonData(issSubId, userData, kind, tokens);
+    try { save(issSubId, key, value); }
+    catch (Exception e)
+    {
+      // It could be written a moment ago. If it cannot now, the log has it, and it is written again when the login ends
+      if (changed) try { SessionTracker.saveUserJsonData(issSubId, userData); } catch (IOException again) {}
+      throw e;
+    }
+    if (changed) userData.put(kind, tokens);
+  }
+
+  private static void store(String issSubId, Map<String, Object> settings) throws Exception
+  {
+    Map<String, Object> userData = SessionTracker.getUserData(issSubId);
+    if (userData == null) throw new Exception("No user data cache");
     String fileId = (String) userData.get(KEY_SETTINGS_FILE_ID);
-    if (settings == null || fileId == null) throw new Exception("Settings not loaded");
+    if (fileId == null) throw new Exception("Settings not loaded");
     if (LocalMode.isUser(issSubId))
     {
       File file = LocalMode.settingsFile();
-      ing.aether.tools.VibedCrypto.atomicWrite(file, json.toJSON(settings).getBytes(StandardCharsets.UTF_8));
+      try { ing.aether.tools.VibedCrypto.atomicWrite(file, json.toJSON(settings).getBytes(StandardCharsets.UTF_8)); }
+      catch (IOException e) { throw new IOException(SETTINGS_FILENAME + " cannot be written (" + Aether.reason(e) + ")", e); }
       // For its owner's eyes: it can hold the SSH key
       file.setReadable(false, false);
       file.setReadable(true, true);

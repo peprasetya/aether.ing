@@ -1,8 +1,6 @@
 package ing.aether.beans;
 
 import java.io.IOException;
-import java.nio.file.AccessDeniedException;
-import java.nio.file.FileSystemException;
 import java.util.*;
 import java.util.regex.Pattern;
 
@@ -164,7 +162,7 @@ public class SettingBean extends BeanObject
     catch (IOException e)
     {
       success=false;
-      message="Error saving the settings: the server cannot write aether.json ("+reason(e)+"). Nothing was changed.";
+      message="Error saving the settings: "+e.getMessage()+". Nothing was changed.";
     }
 
     // Whoever took their own address off the lists is signed out with it
@@ -175,14 +173,6 @@ public class SettingBean extends BeanObject
       return;
     }
     loadProperties();
-  }
-
-  // What the system says about it, without the file's name
-  private static String reason(IOException e)
-  {
-    if (e instanceof AccessDeniedException) return "no permission";
-    String said=e instanceof FileSystemException ? ((FileSystemException)e).getReason() : e.getMessage();
-    return said==null ? e.getClass().getSimpleName() : said;
   }
 
   // Only what is stored is reported as done: whatever cannot be saved ends here with the exception, before it counts

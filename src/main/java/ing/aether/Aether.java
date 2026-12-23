@@ -8,6 +8,8 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.FileSystemException;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -100,13 +102,21 @@ public class Aether
   }
 
   // What somebody changes in the settings: all of it is stored when this returns. Otherwise nothing has changed, and the
-  // exception says why
+  // exception says why, in words for the page
   public static synchronized void save(Map<String, Object> changes) throws IOException
   {
     Map<String, Object> next=new HashMap<>(data);
     next.putAll(changes);
-    saveData(next);
+    try { saveData(next); } catch (IOException e) { throw new IOException("the server cannot write "+jsonFile+" ("+reason(e)+")",e); }
     data=next;
+  }
+
+  // What the system says about a file it did not write, without the file's name
+  public static String reason(IOException e)
+  {
+    if (e instanceof AccessDeniedException) return "no permission";
+    String said=e instanceof FileSystemException ? ((FileSystemException)e).getReason() : e.getMessage();
+    return said==null ? e.getClass().getSimpleName() : said;
   }
 
   // Who may sign in, and stay signed in: the administrators and the people under "Allowed Users" in the settings, nobody

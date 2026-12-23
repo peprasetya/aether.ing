@@ -167,6 +167,8 @@ public class SessionStore
     {
       check();
       end(this);
+      // A shell would go on, for whoever uses this browser next
+      ing.aether.socket.TerminalSocket.closeFor(id);
       save();
     }
   }
@@ -224,6 +226,12 @@ public class SessionStore
   public static boolean alive(WebSession session)
   {
     return session instanceof Stored && ((Stored) session).valid;
+  }
+
+  // Whether a login is over, also while what belongs to it is still being put away
+  public static boolean ended(WebSession session)
+  {
+    return session instanceof Stored && sessions.get(((Stored) session).id) != session;
   }
 
   public static WebSession create()

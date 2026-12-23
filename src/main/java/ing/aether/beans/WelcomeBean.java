@@ -14,6 +14,9 @@ public class WelcomeBean extends BeanObject
 
   public boolean isDriveAuthNeeded(){return driveAuthNeeded;}
 
+  // The permission is there, but Google does not answer
+  public boolean isDriveSilent(){return SessionTracker.isDriveSilent((String)session.getAttribute(Aether.SessionAccountID),account);}
+
   public boolean isLocal(){return ing.aether.LocalMode.isOn();}
 
   public WelcomeBean() {

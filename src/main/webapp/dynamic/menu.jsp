@@ -182,6 +182,8 @@ document.body.classList.remove('show-footer');
   window.canDictate = <%=!ing.aether.tools.ai.LlmProviders.filterKind(bean.getModels(), ing.aether.tools.ai.LlmProviders.KindTranscription).isEmpty()%>;
   if (typeof updateActionButtons === 'function') updateActionButtons();
   if (typeof restoreAIConfig === 'function') restoreAIConfig();
+  // Right after signing in this is where the page learns that somebody is there, and in which project
+  if (typeof renderStartPage === 'function') renderStartPage();
 })();
 
 if (typeof initEditor === 'function') initEditor();

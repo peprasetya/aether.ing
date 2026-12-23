@@ -549,6 +549,9 @@ body.logged-out .splitter { display: none; }
   flex-direction: column;
 }
 
+/* The start, sign-in and setup pages: longer than a low window or a phone */
+#panel { overflow: hidden auto; }
+
 .CodeMirror {
   flex: 1;
   height: auto !important;
@@ -1068,11 +1071,15 @@ body.logged-out .splitter { display: none; }
   display: flex;
   flex-direction: column;
   transform: translateY(100%);
-  transition: transform 0.3s ease;
+  /* Closed it is out of reach too: the Tab key would bring it into sight */
+  visibility: hidden;
+  transition: transform 0.3s ease, visibility 0s 0.3s;
 }
 
 #terminal.open {
   transform: translateY(0);
+  visibility: visible;
+  transition: transform 0.3s ease;
 }
 
 .term-header {
@@ -1182,8 +1189,7 @@ body.logged-out .workspace {
 
 body.logged-out #pane-editor {
   border-right: none;
-  height: 100vh;
-  height: var(--app-height, 100dvh);
+  height: 100%;
 }
 
 @media (max-width: 768px) {

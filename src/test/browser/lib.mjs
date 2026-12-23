@@ -103,6 +103,10 @@ async function startAether(work, modelPort)
   server.end = (session) => ask('end ' + session);
   server.wake = () => ask('wake');
   server.provider = (configuration) => ask('provider ' + configuration);
+  server.drive = (user, state) => ask('drive ' + user + ' ' + state);
+  server.settings = async (user) => JSON.parse(await ask('settings ' + user));
+  server.dropbox = (address) => ask('dropbox ' + address);
+  server.tokens = async (account) => JSON.parse(await ask('tokens ' + account));
   server.stop = () => java.kill();
   return server;
 }
@@ -112,7 +116,7 @@ async function startChrome(work)
 {
   const port = await freePort();
   const binary = process.env.CHROME || 'google-chrome';
-  const chrome = spawn(binary, ['--headless=new', '--remote-debugging-port=' + port, '--user-data-dir=' + join(work, 'chrome'), '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--mute-audio', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', 'about:blank'], { stdio: 'ignore' });
+  const chrome = spawn(binary, ['--headless=new', '--remote-debugging-port=' + port, '--user-data-dir=' + join(work, 'chrome'), '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--mute-audio', '--ignore-certificate-errors', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', 'about:blank'], { stdio: 'ignore' });
   for (let i = 0; i < 80; i++)
   {
     try { await (await fetch('http://127.0.0.1:' + port + '/json/version')).json(); break; } catch (e) { await sleep(250); }
@@ -157,6 +161,20 @@ export async function openPage(chrome, opts = {})
   };
   page.send = (method, params = {}) => new Promise((ok, bad) => { const n = ++id; waiting.set(n, { ok, bad }); ws.send(JSON.stringify({ id: n, method, params })); });
   for (const d of ['Page', 'Runtime', 'Network', 'DOM']) await page.send(d + '.enable');
+  // Down by about so many points, with a finger or the wheel: unlike a script, that moves only what people can scroll. The
+  // finger rests before it leaves, otherwise the page would run on
+  page.scroll = async (down) =>
+  {
+    const [w, h, touch] = await page.eval('[innerWidth,innerHeight,navigator.maxTouchPoints]'), x = w / 2, from = h * 0.7;
+    const at = () => page.eval('Array.from(document.querySelectorAll("*")).reduce(function(sum,e){return sum+e.scrollTop},0)');
+    if (!touch) await page.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y: h / 2, deltaX: 0, deltaY: down });
+    else for (const [type, y, rest] of [['touchStart', from, 15], ...[0.2, 0.4, 0.6, 0.8, 1].map((part) => ['touchMove', from - down * part, 15 + 135 * (part === 1)]), ['touchMove', from - down, 15], ['touchEnd', undefined, 0]])
+    {
+      await page.send('Input.dispatchTouchEvent', { type, touchPoints: y === undefined ? [] : [{ x, y }] });
+      await sleep(rest);
+    }
+    for (let last = null, now = await at(); last !== now; last = now, now = await at()) await sleep(200);
+  };
   page.size = async (w, h, mobile) => { await page.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: !!mobile }); await page.send('Emulation.setTouchEmulationEnabled', { enabled: !!mobile }); };
   page.scheme = (v) => page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: v }] });
   page.offline = (v) => page.send('Network.emulateNetworkConditions', { offline: v, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });

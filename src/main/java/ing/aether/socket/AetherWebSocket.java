@@ -23,6 +23,7 @@ public class AetherWebSocket
   private static final JSON json = new JSON();
   private static final String CLIENT_ID = "aetherClientId";
   private static final String VISIBLE = "aetherVisible";
+  private static final String NOTICE = "aetherNotice";
   // Close code telling the client this socket has no HTTP session (see onOpen and wakeWsSession in scriptlib.js)
   private static final int NO_SESSION_CLOSE = 4401;
 
@@ -36,6 +37,13 @@ public class AetherWebSocket
     msg.put("type", "notify");
     msg.put("text", text);
     sendToSession(httpSessionId, msg, false);
+  }
+
+  // For the page that comes next, after the way to another site and back: the one before is gone, and this one has no
+  // socket yet. It is told when that opens, once
+  public static void notifyNextPage(ing.aether.web.WebSession http, String text)
+  {
+    http.setAttribute(NOTICE, text);
   }
 
   public void onOpen(WebSocket session, String target)
@@ -68,6 +76,17 @@ public class AetherWebSocket
           // Replay-once: if no AI turn is streaming, the buffer held a finished turn — drop it so further reconnects don't duplicate it
           if (!ing.aether.tools.ai.AgentWorker.isProcessing(httpSessionId)) sessionBuffers.remove(httpSessionId);
         }
+        try
+        {
+          ing.aether.web.WebSession http = httpSessionOf(session);
+          Object notice = http.getAttribute(NOTICE);
+          if (notice != null)
+          {
+            http.removeAttribute(NOTICE);
+            sendRaw(session, json.toJSON(Map.of("type", "notify", "text", notice)));
+          }
+        }
+        catch (IllegalStateException e) {} // signed out meanwhile
       }
     }
   }

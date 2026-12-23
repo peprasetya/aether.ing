@@ -76,7 +76,19 @@ if (bean.isSignedIn())
   boolean drive=bean.getProvider().length()>1 && bean.getProvider().charAt(1)=='D';
 %>
     <h3><%=drive?"Google Drive is not connected":"Sign-in failed"%></h3>
+<%
+  if (bean.getMessage()!=null)
+  {
+%>
+    <p><%=ing.aether.web.AjaxText.html(bean.getMessage())%></p>
+<%
+  } else
+  {
+%>
     <p><%=drive?"Google":"The sign-in service"%> did not answer as expected. Please try again. If it happens again, an administrator can find the reason in the server's log.</p>
+<%
+  }
+%>
     <br>
     <div class="button btn-primary" onclick="window.location.href='/authopenid?provider=<%=ing.aether.beans.BeanObject.url(bean.getProvider())%>'" style="padding: 12px 30px; font-size: 1.1rem;">Try again</div>
 <%

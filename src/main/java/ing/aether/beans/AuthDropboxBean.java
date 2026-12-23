@@ -45,7 +45,7 @@ public class AuthDropboxBean extends BeanObject
   // Told on the page the user lands on: the answer to a connection is a new page, not a dialog
   private void done(String text)
   {
-    AetherWebSocket.notify(session.getId(), text);
+    AetherWebSocket.notifyNextPage(session, text);
     redirect="/";
   }
 

@@ -23,23 +23,23 @@ import ing.aether.web.AjaxText;
 public class StorageTests
 {
   /** A Google Drive in memory, with one switch: refuse every change, as Drive does when a permission is missing. */
-  static class FakeDrive extends Drive
+  public static class FakeDrive extends Drive
   {
     final Map<String, Map<String, Object>> files = new LinkedHashMap<>();
-    final Map<String, byte[]> contents = new HashMap<>();
-    boolean refuse = false;
+    public final Map<String, byte[]> contents = new HashMap<>();
+    public boolean refuse = false;
     // So many of the next calls get no answer
     int silent = 0;
     // What it says about its files ends in the middle, as when a connection breaks
     boolean cut = false;
     int next = 0;
 
-    FakeDrive()
+    public FakeDrive()
     {
       super(null);
     }
 
-    String add(String name, String parent, String type, byte[] content)
+    public String add(String name, String parent, String type, byte[] content)
     {
       String id = String.format("id%022d", ++next); // as long as Drive's own
       Map<String, Object> f = new HashMap<>();
@@ -91,6 +91,8 @@ public class StorageTests
     @Override public String getProblem() { return problem; }
 
     @Override public String listDrives(String token) { return "{\"drives\":[]}"; }
+    @Override public String changesStartToken() { return "{\"startPageToken\":\"1\"}"; }
+    @Override public String changes(String token) { return "{\"newStartPageToken\":\"1\",\"changes\":[]}"; }
 
     @Override public String list(String query, String token)
     {

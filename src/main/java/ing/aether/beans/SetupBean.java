@@ -1,5 +1,6 @@
 package ing.aether.beans;
 
+import java.io.IOException;
 import java.util.*;
 
 import ing.aether.Command;
@@ -109,7 +110,12 @@ public class SetupBean extends BeanObject
       authConfig.put(PropAuthScope,DRIVE_SCOPE);
 
       Object[] authArray=new Object[]{authConfig};
-      Aether.setProperties(Aether.PropAuth,authArray);
+      try { Aether.save(Map.of(Aether.PropAuth,authArray)); }
+      catch (IOException e)
+      {
+        message="Error saving the setup: "+e.getMessage()+". Nothing was changed.";
+        return;
+      }
       AuthOpenIDBean.resetConfig();
       success=true;
 

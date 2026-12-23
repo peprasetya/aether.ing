@@ -37,6 +37,9 @@ public class SessionTracker
   // Refresh tokens of the user's connected Dropbox accounts, by provider name
   public static final String KEY_DROPBOX_TOKENS = "dropboxTokens";
   public static final String KEY_PROVIDERS = "providers";
+  // In memory only: when Google is asked again, after it did not answer
+  private static final String KEY_DRIVE_RETRY_AT = "driveRetryAt";
+  private static final long DRIVE_RETRY_MILLIS = 5000L;
   
 
   private static final ConcurrentHashMap<String,WebSession> sessionMap=new ConcurrentHashMap<>();
@@ -69,7 +72,7 @@ public class SessionTracker
       if (count==null||count<=1)
       {
         Map<String, Object> userData=jsonMap.remove(issSubId);
-        if (userData!=null)saveUserJsonData(issSubId,userData);
+        if (userData!=null)keepUserJsonData(issSubId,userData);
         return null;
       }else return count-1;
     });
@@ -77,7 +80,8 @@ public class SessionTracker
   
   public static void sessionCheck(WebSession session)
   {
-    if (session == null) return;
+    // A message that arrives while somebody signs out would bring their data back into memory, for good
+    if (session == null || ing.aether.web.SessionStore.ended(session)) return;
     try { session.setMaxInactiveInterval(session.getMaxInactiveInterval()); } catch (Exception e) { return; }
 
     String sessionId = session.getId();
@@ -90,19 +94,40 @@ public class SessionTracker
     if (issSubId == null) return;
     if (countedSessions.add(sessionId)) issSubIdSessions.merge(issSubId, 1, Integer::sum);
 
-    if (jsonMap.containsKey(issSubId)) return;
-    Map<String, Object> userData = loadUserJsonData(issSubId);
-    jsonMap.put(issSubId, userData);
-    LocalMode.registerStorage(issSubId);
-    String refreshToken = (String) userData.get(KEY_REFRESH_TOKEN);
-    if (refreshToken != null)
+    boolean first = !jsonMap.containsKey(issSubId);
+    if (first)
     {
-      String email = (String) session.getAttribute(Aether.SessionEmail);
-      if (email != null) registerGoogleProvider(issSubId, email, refreshToken);
+      jsonMap.put(issSubId, loadUserJsonData(issSubId));
+      LocalMode.registerStorage(issSubId);
     }
+    if (!connectDrive(issSubId, (String) session.getAttribute(Aether.SessionEmail)) && !first) return;
     // User settings live in the user's own Drive (aether.ing.setting.json); load them and register their providers
     ing.aether.data.UserSettings.ensureLoaded(issSubId, (String) session.getAttribute(Aether.SessionEmail));
     if (ing.aether.data.UserSettings.isLoaded(issSubId)) ing.aether.tools.ai.run.Scheduler.sync(issSubId, (String) session.getAttribute(Aether.SessionEmail), (String) session.getAttribute(Aether.SessionLoginProvider));
+  }
+
+  // Whether the account's permission for its Drive is stored here, but Google did not answer when it was to be used
+  public static boolean isDriveSilent(String issSubId, String email)
+  {
+    Map<String, Object> userData = getUserData(issSubId);
+    return userData != null && email != null && userData.get(KEY_REFRESH_TOKEN) != null && !hasGoogleDrive(issSubId, email);
+  }
+
+  // Whether the Drive was connected just now. When Google does not answer, one of the next requests tries it again. One at
+  // a time: each may have to wait long
+  private static boolean connectDrive(String issSubId, String email)
+  {
+    if (!isDriveSilent(issSubId, email)) return false;
+    Map<String, Object> userData = getUserData(issSubId);
+    if (userData == null) return false;
+    synchronized (userData)
+    {
+      Object at = userData.get(KEY_DRIVE_RETRY_AT);
+      if (at instanceof Long && (Long) at > System.currentTimeMillis()) return false;
+      userData.put(KEY_DRIVE_RETRY_AT, Long.MAX_VALUE);
+    }
+    try { return registerGoogleProvider(issSubId, email, (String) userData.get(KEY_REFRESH_TOKEN)); }
+    finally { userData.put(KEY_DRIVE_RETRY_AT, System.currentTimeMillis() + DRIVE_RETRY_MILLIS); }
   }
 
   public static boolean registerGoogleProvider(String issSubId, String email, String refreshToken)
@@ -128,7 +153,13 @@ public class SessionTracker
 
     ing.aether.tools.google.Token token = new ing.aether.tools.google.Token(clientId, clientSecret, refreshToken);
     // The constructor already performed the refresh round trip, so this costs no extra
-    // call: no access token means the stored refresh token was revoked or lost its grant
+    // call: no access token means the stored refresh token was revoked or lost its grant,
+    // or that Google did not answer. Then the permission stays: only its owner can give it again
+    if (!token.hasAccessToken() && !token.isRefused())
+    {
+      System.out.println("WARN: Google did not answer for " + email + "; the Drive permission is kept and tried again");
+      return false;
+    }
     if (!token.hasAccessToken())
     {
       System.out.println("WARN: Google refresh token unusable for " + email + "; Drive authorization needed");
@@ -234,7 +265,7 @@ public class SessionTracker
       if (count==null||count<=1)
       {
         Map<String, Object> userData=jsonMap.remove(issSubId);
-        if (userData!=null)saveUserJsonData(issSubId,userData);
+        if (userData!=null)keepUserJsonData(issSubId,userData);
         return null;
       }else return count-1;
     });
@@ -346,7 +377,7 @@ public class SessionTracker
       String issSubId=entry.getKey();
       Map<String, Object> userData=entry.getValue();
       if (userData==null)continue;
-      saveUserJsonData(issSubId,userData);
+      keepUserJsonData(issSubId,userData);
     }
     sessionMap.clear();
     jsonMap.clear();
@@ -391,12 +422,28 @@ public class SessionTracker
      return new SecretKeySpec(tmp.getEncoded(),"AES");
    }
 
-   public static void saveUserJsonData(String issSubId,Map<String, Object> jsonObject) 
+   // When somebody leaves or the server stops, nobody is there to be told: that it failed stands in the log
+   private static void keepUserJsonData(String issSubId,Map<String, Object> jsonObject)
+   {
+     try {saveUserJsonData(issSubId,jsonObject);}catch (IOException e){}
+   }
+
+   // The file as it is with these tokens of one kind (mcpTokens, dropboxTokens). The ones in use stay what they are
+   public static void saveUserJsonData(String issSubId,Map<String, Object> jsonObject,String kind,Map<String, Object> tokens) throws IOException
+   {
+     Map<String, Object> next=new HashMap<>();
+     for (String key:new String[]{KEY_ACCESS_TOKEN,KEY_REFRESH_TOKEN,KEY_MCP_TOKENS,KEY_DROPBOX_TOKENS}) if (jsonObject.get(key)!=null) next.put(key,jsonObject.get(key));
+     next.put(kind,tokens);
+     saveUserJsonData(issSubId,next);
+   }
+
+   // Tokens that are not stored are gone after the server's next start: then it throws, with the reason in words
+   public static void saveUserJsonData(String issSubId,Map<String, Object> jsonObject) throws IOException
    {
      if (serverMasterKey==null||serverSecretSaltForFilenames==null)
      {
        System.out.println("WARN: secure data management components are not initialized, user data not saved");
-       return;
+       throw new IOException("the server has no key to encrypt the access tokens with");
      }
      
      // Only keep tokens for persistence as per user request
@@ -441,12 +488,14 @@ public class SessionTracker
            ing.aether.tools.VibedCrypto.atomicWrite(new File(filename),encryptedData);
          }catch (IOException e)
          {
-           e.printStackTrace(System.out);
+           System.out.println("WARN: access tokens could not be stored: "+e);
+           throw new IOException("the server cannot write the file with the access tokens ("+Aether.reason(e)+")",e);
          }
        }
      }catch (NoSuchAlgorithmException|InvalidKeySpecException|NoSuchPaddingException|InvalidKeyException|InvalidAlgorithmParameterException|IllegalBlockSizeException|BadPaddingException e)
      {
        e.printStackTrace(System.out);
+       throw new IOException("the server cannot encrypt the access tokens",e);
      }
 
 

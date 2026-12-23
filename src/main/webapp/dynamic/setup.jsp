@@ -50,6 +50,9 @@ String redirectUri = httpsUrl + "/authopenid";
         <label for="secret">Google Client Secret:</label>
         <input type="text" id="secret" name="secret" class="input-field" value="<%=AjaxText.html(bean.getSecret() != null ? bean.getSecret() : "")%>" />
       </div>
+<% if (bean.getMessage() != null) { %>
+      <div class="provider-msg error"><%=AjaxText.html(bean.getMessage())%></div>
+<% } %>
       <div class="form-field">
         <div>
           <div class="button btn-primary" id="testLoginBtn">Test Login</div>
@@ -171,15 +174,23 @@ document.querySelectorAll('.copy-btn').forEach(function(btn) {
 });
 
 var loginwin;
+<% if (bean.getMessage() != null) { %>
+// Nothing was stored, so there is nothing to sign in with: the window would only cover the reason
+if (loginwin) loginwin.close();
+loginwin = false;
+<% } %>
 var testBtn = document.getElementById('testLoginBtn');
 if (testBtn) testBtn.addEventListener('click', function() {
-  // Save configuration via AJAX in the background
-  ajaxSubmit('setup', this.closest('form'), false);
+  // Save configuration via AJAX in the background. The login window waits for the answer: signing in needs what is stored
+  // by then. When it could not be stored, the page that came back has closed the window
+  ajaxSubmit('setup', this.closest('form'), false, function() {
+    if (loginwin) loginwin.location.href = window.location.origin + '/authopenid?provider=G';
+  });
 
   // Open the login window directly (direct user gesture for Safari)
   var top = screen.height / 2 - 355;
   var left = screen.width / 2 - 300;
-  loginwin = window.open('/authopenid?provider=G', 'Aether Login', 'toolbar=no,location=no,directories=no,status=no,menubar=no,scrollbars=no,resizable=no,copyhistory=no,width=600,height=710,top=' + top + ',left=' + left);
+  loginwin = window.open('', 'Aether Login', 'toolbar=no,location=no,directories=no,status=no,menubar=no,scrollbars=no,resizable=no,copyhistory=no,width=600,height=710,top=' + top + ',left=' + left);
 });
 
 setMessageListener(function(e) {

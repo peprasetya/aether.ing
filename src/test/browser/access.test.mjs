@@ -1,13 +1,18 @@
+import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { connect } from 'node:net';
 import { join } from 'node:path';
+import { createServer as createSecureServer } from 'node:tls';
 import { check, same, sleep, test } from './lib.mjs';
 
-// Plays Google: who.email is the account the person picks. who.asked keeps what each visit asked for. With who.wrong it
-// answers in that way when Aether asks who has signed in
+// Plays Google: who.email is the account the person picks. who.asked keeps what each visit asked for, who.back where it
+// is to go afterwards. With who.wrong it answers in that way when Aether asks who has signed in; who.meanwhile happens
+// while the person is there. who.lasting is what the permission for the Drive consists of: with who.silent nobody answers
+// when it is used, with who.says it is that error. The Drive is an empty one
 const google = async (t) =>
 {
-  const who = { email: '', verified: true, name: 'Test', asked: [], tokens: [] };
+  const who = { email: '', verified: true, name: 'Test', asked: [], back: [], tokens: [] };
   const server = createServer((req, res) =>
   {
     const url = new URL(req.url, 'http://127.0.0.1:' + server.address().port);
@@ -16,6 +21,8 @@ const google = async (t) =>
     if (url.pathname === '/choose')
     {
       who.asked.push(url.searchParams.get('prompt') || '');
+      who.back.push(url.searchParams.get('redirect_uri'));
+      if (who.meanwhile) who.meanwhile();
       res.statusCode = 302;
       res.setHeader('Location', url.searchParams.get('redirect_uri') + '?code=c' + who.asked.length + '&state=' + url.searchParams.get('state'));
       return res.end();
@@ -27,12 +34,20 @@ const google = async (t) =>
       const claims = { iss: url.origin, sub: 'account of ' + who.email, email: who.email, email_verified: who.verified, name: who.name };
       const token = part({ alg: 'none' }) + '.' + part(claims) + '.x';
       who.tokens.push(token);
-      return say({ access_token: 'access', id_token: token, token_type: 'Bearer' });
+      return say({ access_token: 'access', id_token: token, token_type: 'Bearer', refresh_token: who.lasting });
     }
+    if (url.pathname === '/o/oauth2/token')
+    {
+      if (who.silent) return req.socket.destroy();
+      if (who.says) res.statusCode = who.says[0];
+      return say(who.says ? { error: who.says[1] } : { access_token: 'for an hour', expires_in: 3600 });
+    }
+    if (/^\/(upload\/)?drive\//.test(url.pathname)) return say({ files: [], id: 'settings' });
     return say({ keys: [] });
   });
   await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
-  await t.aether.provider('http://127.0.0.1:' + server.address().port + '/configuration');
+  who.base = 'http://127.0.0.1:' + server.address().port;
+  await t.aether.provider(who.base + '/configuration');
   who.stop = () => { server.closeAllConnections(); server.close(); };
   return who;
 };
@@ -150,6 +165,136 @@ test('a new server belongs to the first who signs in', async (t) =>
   finally { who?.stop(); fresh.stop(); }
 });
 
+// A server behind https, as Google wants it: only there the setup page shows its form. What is sent to that page arrives
+// slow milliseconds late
+const secure = async (t, port) =>
+{
+  const key = join(t.files, 'https.p12');
+  execFileSync('keytool', ['-genkeypair', '-alias', 'test', '-keyalg', 'EC', '-dname', 'CN=localhost', '-storetype', 'PKCS12', '-keystore', key, '-storepass', 'not-a-secret'], { stdio: 'ignore' });
+  const front = { slow: 0 };
+  const server = createSecureServer({ pfx: readFileSync(key), passphrase: 'not-a-secret' }, (browser) =>
+  {
+    const aether = connect(port, '127.0.0.1');
+    aether.pipe(browser);
+    browser.on('data', (d) => { browser.pause(); setTimeout(() => { aether.write(d); browser.resume(); }, d.includes('POST /setup') ? front.slow : 0); });
+    for (const [one, other] of [[browser, aether], [aether, browser]]) one.on('error', () => other.destroy()).on('close', () => other.destroy());
+  });
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+  front.base = 'https://localhost:' + server.address().port;
+  front.stop = () => server.close();
+  return front;
+};
+
+test('the setup says so when it cannot be saved', async (t) =>
+{
+  // The administrator of the computer may write everything
+  if (process.getuid && process.getuid() === 0) return;
+  const fresh = await t.newServer(), file = join(fresh.data, 'aether.json'), stored = () => JSON.parse(readFileSync(file, 'utf8'));
+  const who = await google({ aether: fresh }), front = await secure(t, fresh.port);
+  const failed = 'Error saving the setup: the server cannot write aether.json (no permission). Nothing was changed.';
+  // All of it, and nothing lies over it
+  const inSight = (what) => '(function(){var e=' + what + ',r=e&&e.getBoundingClientRect();return !!e&&e.textContent===' + JSON.stringify(failed) + '&&r.height>0&&r.left>=0&&r.right<=innerWidth&&[r.top+1,r.bottom-1].every(function(y){return e.contains(document.elementFromPoint(r.left+r.width/2,y))})})()';
+  const inWindow = 'loginwin.document.body.innerText.replace(/\\s+/g, " ")';
+  try
+  {
+    const p = await t.page({ session: 'nobody9', apart: true });
+    await p.goto(front.base);
+    await p.until('document.getElementById("clientid") && document.getElementById("clientid").offsetHeight > 0');
+    await p.eval('window.opened=[];window.open=(function(open){return function(){var w=open.apply(window,arguments);opened.push(w);return w}})(window.open)');
+    await p.eval('document.getElementById("clientid").value="my-id";document.getElementById("secret").value="my <secret>"');
+    const before = readFileSync(file, 'utf8');
+    chmodSync(file, 0o444);
+    for (const [name, size] of [['computer', [1440, 900]], ['phone', [390, 780, true]]])
+    {
+      await p.size(...size);
+      await p.eval('opened.length=0;document.getElementById("notification-container").replaceChildren();var m=document.querySelector("#setupForm .provider-msg");if(m)m.remove();document.getElementById("testLoginBtn").scrollIntoView({block:"center"})');
+      await p.click('#testLoginBtn');
+      await p.until(inSight('document.querySelector("#setupForm .provider-msg.error")'));
+      await p.until(inSight('document.querySelector(".notification")'));
+      same(await p.eval('opened.length+" "+opened.every(function(w){return w.closed})+" "+!loginwin'), '1 true true', name + ': the window covers the reason');
+      same(await p.eval('document.getElementById("clientid").value+" "+document.getElementById("secret").value'), 'my-id my <secret>', name + ': what was entered');
+      if (process.env.SHOTS) { await sleep(400); await p.shot(join(process.env.SHOTS, 'setup-not-saved-' + name + '.png')); }
+    }
+    await p.size(1440, 900);
+    same(who.asked.length, 0, 'nobody is sent to Google');
+    same(readFileSync(file, 'utf8'), before);
+    // Now it can be saved, though it takes its time: the window waits. But while the person is at Google, nothing can be
+    // stored any more, and the administrator would be the next one who signs in after a restart
+    chmodSync(file, 0o644);
+    front.slow = 700;
+    who.email = 'First@example.org';
+    who.meanwhile = () => chmodSync(file, 0o444);
+    await p.click('#testLoginBtn');
+    await p.until('loginwin && loginwin.document.body && ' + inWindow + '.includes("Sign-in failed")');
+    check((await p.eval(inWindow)).includes('The first to sign in becomes the administrator of a new server, but that could not be saved: the server cannot write aether.json (no permission). Try again'), await p.eval(inWindow));
+    same(who.back.join(), front.base + '/authopenid', 'the way back from Google');
+    same(stored().Authentication.map((a) => a.ClientId + ' ' + a.Secret).join(), 'my-id my <secret>');
+    same(stored().Administrators, undefined);
+    check(await p.eval('fetch("/").then(function(r){return r.text()}).then(function(s){return s.includes("class=\\"logged-out\\"")})'), 'nobody is signed in');
+    who.meanwhile = null;
+    chmodSync(file, 0o644);
+    await p.eval('loginwin.document.querySelector(".btn-primary").click()');
+    await p.until(page + '.includes("Enter aether")');
+    await p.until('!loginwin || loginwin.closed');
+    same(stored().Administrators.join(), 'First@example.org');
+  }
+  finally { chmodSync(file, 0o644); who.stop(); front.stop(); fresh.stop(); }
+});
+
+// Its form is longer than most screens. Below it lies the terminal, closed: nothing brings that into sight
+test('all of the setup page can be reached, and nothing else comes into sight', async (t) =>
+{
+  const fresh = await t.newServer(), front = await secure(t, fresh.port);
+  const seen = (id) => '(function(){var e=document.getElementById("' + id + '"),r=e.getBoundingClientRect();return [r.top+2,r.bottom-2].every(function(y){return e.contains(document.elementFromPoint(r.left+r.width/2,y))})})()';
+  const asItWas = async (p, when) =>
+  {
+    same(await p.eval('document.getElementById("workspace").scrollTop + " " + !!document.activeElement.closest("#terminal")'), '0 false', when);
+    check(!await p.eval('(function(){for(var y=innerHeight-1;y>innerHeight-300;y-=5){var e=document.elementFromPoint(innerWidth/2,y);if(e&&e.closest("#terminal"))return true}return false})()'), when + ': a strip of the terminal');
+  };
+  try
+  {
+    for (const [name, size] of [['phone', [390, 664, true]], ['phone held sideways', [844, 390, true]], ['computer', [1366, 650]]])
+    {
+      const p = await t.page({ session: 'nobody10', apart: true, size });
+      await p.goto(front.base);
+      await p.until('document.readyState === "complete" && document.getElementById("testLoginBtn") && document.getElementById("testLoginBtn").offsetHeight > 0');
+      const reach = async (id) => { for (let i = 0; i < 25 && !await p.eval(seen(id)); i++) await p.scroll(100); return p.eval(seen(id)); };
+      if (size[2])
+      {
+        // A field that lies far down is tapped. The keyboard takes the lower part of the screen, but not the field
+        check(await reach('secret'), name + ': the field cannot be reached');
+        await p.click('#secret');
+        await p.size(size[0], Math.round(size[1] * 0.55), true);
+        await p.until(seen('secret'));
+        await p.type('x');
+        await sleep(300);
+        check(await p.eval(seen('secret') + '&&document.getElementById("secret").value==="x"'), name + ': the field that is typed in');
+        if (process.env.SHOTS) await p.shot(join(process.env.SHOTS, 'setup-typing-' + name.replace(/ /g, '-') + '.png'));
+        await asItWas(p, name + ', typing');
+        await p.size(...size);
+        await p.eval('document.activeElement.blur()');
+        await sleep(300);
+        await asItWas(p, name + ', the keyboard is gone');
+      }
+      check(await reach('testLoginBtn'), name + ': the button cannot be reached');
+      check(await reach('appInfoWarning'), name + ': the last lines cannot be reached');
+      if (process.env.SHOTS) await p.shot(join(process.env.SHOTS, 'setup-end-' + name.replace(/ /g, '-') + '.png'));
+      await asItWas(p, name + ', at the end');
+      if (!size[2])
+      {
+        await p.click('#secret');
+        for (let i = 1; i < 5; i++)
+        {
+          await p.key('Tab');
+          await sleep(100);
+          await asItWas(p, name + ', Tab ' + i);
+        }
+      }
+    }
+  }
+  finally { front.stop(); fresh.stop(); }
+});
+
 test('signing in through the window that opens', async (t) =>
 {
   const who = await google(t);
@@ -244,6 +389,117 @@ test('the window stays open when it went wrong, for the Drive too', async (t) =>
     await p.until('!loginwin || loginwin.closed');
     same(who.asked.join('|'), '||consent|consent', 'the permission is asked for again, not the sign-in');
     await p.until(page + '.includes("You are signed in as ' + t.user + '@example.org")');
+  }
+  finally { who.stop(); }
+});
+
+// Google gives a lasting permission once. What is not stored of it is gone after the server's next start
+test('the permission for the Drive is stored when it is given', async (t) =>
+{
+  // The administrator of the computer may write everything
+  if (process.getuid && process.getuid() === 0) return;
+  const who = await google(t), stored = async (name) => (await t.aether.tokens(who.base + '/account of ' + name + '@example.org')).refreshToken;
+  const allow = async (name, session, first) =>
+  {
+    await t.aether.login(name, t.files);
+    who.email = name + '@example.org';
+    who.lasting = undefined;
+    const p = await t.page({ session, apart: true });
+    await p.goto(t.aether.base);
+    await p.until('document.getElementById("logbuttons")');
+    await p.click('.button[login=G]');
+    await p.until('document.querySelector(".button[login=GD]") && (!loginwin || loginwin.closed)');
+    who.lasting = 'lasting';
+    if (first) first();
+    // Signals within three seconds count as one. A person takes longer than that at Google
+    await p.eval('lastLoginSignal=0');
+    await p.click('.button[login=GD]');
+    await p.until('ws && ws.readyState === 1 && document.getElementById("menu").innerText.includes("Google Drive ' + name + '")');
+    return p;
+  };
+  const said = 'Array.from(document.querySelectorAll(".notification")).map(function(n){return n.textContent}).join(" / ")';
+  try
+  {
+    const p = await allow(t.user, 'nobody11');
+    same(await stored(t.user), 'lasting', 'at once, not only when the login ends');
+    await sleep(300);
+    same(await p.eval(said), '');
+    // It cannot be stored: the Drive can be used all the same, and the person knows that this will not last
+    const guest = 'guest' + t.user, q = await allow(guest, 'nobody12', () => chmodSync(t.aether.data, 0o555));
+    await q.until('document.querySelector(".notification")');
+    same(await q.eval(said), 'Google Drive is connected, but only until you sign out or the server restarts: the server cannot write the file with the access tokens (no permission).');
+    if (process.env.SHOTS) { await sleep(500); await q.shot(join(process.env.SHOTS, 'drive-not-stored.png')); }
+    same(await stored(guest), undefined);
+    // By the time they sign out it can be stored
+    chmodSync(t.aether.data, 0o755);
+    await q.eval('logout()');
+    await q.until('document.getElementById("logbuttons")');
+    same(await stored(guest), 'lasting');
+  }
+  finally
+  {
+    chmodSync(t.aether.data, 0o755);
+    who.stop();
+  }
+});
+
+// It is worth nothing any more when Google says so. That Google does not answer says nothing about it
+test('the permission for the Drive survives a Google that does not answer', async (t) =>
+{
+  const who = await google(t), stored = async () => (await t.aether.tokens(who.base + '/account of ' + who.email)).refreshToken;
+  await t.aether.login(t.user, t.files);
+  who.email = t.user + '@example.org';
+  const p = await t.page({ session: 'nobody13', apart: true }), title = '(document.querySelector("#logbuttons h3")||{}).textContent';
+  const click = async (login) => { await p.eval('lastLoginSignal=0'); await p.click('.button[login=' + login + ']'); };
+  const leave = async () => { await p.eval('logout()'); await p.until('document.querySelector(".button[login=G]")'); };
+  const works = 'ws && ws.readyState === 1 && document.getElementById("menu").innerText.includes("Google Drive ' + t.user + '")';
+  const start = '(document.querySelector("#panel .start-page h2")||{}).textContent';
+  try
+  {
+    await p.goto(t.aether.base);
+    await p.until('document.getElementById("logbuttons")');
+    await click('G');
+    await p.until('document.querySelector(".button[login=GD]") && (!loginwin || loginwin.closed)');
+    same(await p.eval(title), 'One more step');
+    who.lasting = 'lasting';
+    await click('GD');
+    await p.until(works);
+    // The page they arrive at is not an empty one
+    await p.until(start + ' === "Choose a project folder"');
+    who.lasting = undefined;
+    await leave();
+
+    for (const [what, how] of [['no answer', { silent: true }], ['too many requests', { says: [429, 'rate_limit_exceeded'] }], ['out of order', { says: [503, 'backend_error'] }]])
+    {
+      Object.assign(who, how);
+      await click('G');
+      await p.until(title + ' === "Google Drive does not answer"');
+      same(await stored(), 'lasting', what);
+      check(await p.eval('!!document.querySelector(".button[login=GD]")'), 'it can be given again');
+      if (process.env.SHOTS) { await sleep(300); await p.shot(join(process.env.SHOTS, 'drive-silent.png')); }
+      await leave();
+      same(await stored(), 'lasting', what + ', signed out');
+      who.silent = who.says = undefined;
+    }
+
+    // Google is back: nobody has to give it again
+    who.silent = true;
+    await click('G');
+    await p.until(title + ' === "Google Drive does not answer"');
+    who.silent = false;
+    await sleep(5100);
+    await p.eval('window.pageBefore=true');
+    await p.click('#logbuttons button');
+    await p.until('!window.pageBefore && ' + works);
+    await p.until(start + ' === "Choose a project folder"');
+    await leave();
+
+    // Google says that it was taken back
+    who.says = [400, 'invalid_grant'];
+    await click('G');
+    await p.until(title + ' === "One more step"');
+    await leave();
+    same(await stored(), undefined);
   }
   finally { who.stop(); }
 });
