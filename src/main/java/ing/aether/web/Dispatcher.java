@@ -290,6 +290,7 @@ public class Dispatcher
       if (bean==null) bean=new BeanObject();
       bean.setBeanObjects(request,cmd,session,account);
       
+      request.setSignedIn(account!=null);
       String ct=request.getContentType();
       if (ct!=null&&ct.toLowerCase().startsWith("multipart/form-data"))try
         {
@@ -298,8 +299,9 @@ public class Dispatcher
           setProperties(bean,multipartData);
         }catch (IOException e)
         {
-          System.out.println("Error parsing multipart request");
-          e.printStackTrace(System.out);
+          System.out.println("WARN: form with uploads of "+request.getRequestURI()+" not read: "+e.getMessage());
+          // What stands in the address counts still: whether the page or a part of it is asked for
+          setProperties(bean,request);
         }
       else
       {

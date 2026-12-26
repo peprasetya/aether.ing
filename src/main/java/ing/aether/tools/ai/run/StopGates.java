@@ -53,7 +53,18 @@ public class StopGates
     if (failures.isEmpty() && (agent == null || agent.stopGate("verify", true)))
     {
       String cmd = verifyCommand(session);
-      if (cmd != null && AITools.isSshWorkingDir(session))
+      boolean onSsh = cmd != null && AITools.isSshWorkingDir(session);
+      // The line may come with a project from elsewhere, and the AI can write it: it is a command like any other, and
+      // what it runs may have changed since the last time
+      Object[] refusal = onSsh ? refusedCommand(session, runId, cmd) : null;
+      if (refusal != null)
+      {
+        String reason = refusal[1] instanceof String ? ((String) refusal[1]).trim() : "";
+        verifyOutput = "Not run: the user did not allow `" + cmd + "`." + (reason.isEmpty() ? "" : " Their reason: " + reason);
+        gate(run, "verify", reason.isEmpty(), verifyOutput);
+        if (!reason.isEmpty()) failures.add("VERIFY: " + verifyOutput);
+      }
+      else if (onSsh)
       {
         RunManager.emit(runId, Map.of("type", "chat_status", "stage", "tool", "text", "Stop gate: running " + cmd), false);
         try { verifyOutput = AITools.runCommand(session, cmd, 300); }
@@ -96,6 +107,17 @@ public class StopGates
     String head = "STOP GATE FAILED — the task is NOT done. Fix these problems with real tool calls, then call finish again:\n- " + String.join("\n- ", failures);
     if (run.continuations >= run.maxContinuations) head += "\n\nYou have used all allowed finish attempts. Stop working now: explain to the user what is still failing and why, and ask how to proceed.";
     return head;
+  }
+
+  // The user's answer when the verify command may not run, null when it may: the same rule as for the AI's runCommand
+  private static Object[] refusedCommand(WebSession session, String runId, String cmd) throws InterruptedException
+  {
+    if (RunPolicy.ALLOW.equals(RunPolicy.decide(session, "runCommand", null))) return null;
+    Map<String, Object> req = new HashMap<>();
+    req.put("args", Map.of("command", cmd, "explain", "This is the verify command in AGENTS.md. It checks the finished work on your server."));
+    req.put("message", "🏁 Final check, running command: " + cmd);
+    Object[] answer = AgentWorker.askPermission(runId, "runCommand", req);
+    return Boolean.TRUE.equals(answer[0]) ? null : answer;
   }
 
   private static void gate(AgentRun run, String gate, boolean pass, String detail)

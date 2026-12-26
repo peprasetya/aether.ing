@@ -1,19 +1,19 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, readdirSync, readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { createServer as createSecureServer } from 'node:tls';
 import { check, same, sleep, test } from './lib.mjs';
 
 // Plays Google: who.email is the account the person picks. who.asked keeps what each visit asked for, who.back where it
-// is to go afterwards. With who.wrong it answers in that way when Aether asks who has signed in; who.meanwhile happens
+// is to go afterwards, who.exchanged what Aether said about that when it asked who has signed in. With who.wrong it answers in that way when Aether asks who has signed in; who.meanwhile happens
 // while the person is there. who.lasting is what the permission for the Drive consists of: with who.silent nobody answers
 // when it is used, with who.says it is that error. The Drive is an empty one
 const google = async (t) =>
 {
-  const who = { email: '', verified: true, name: 'Test', asked: [], back: [], tokens: [] };
-  const server = createServer((req, res) =>
+  const who = { email: '', verified: true, name: 'Test', asked: [], back: [], exchanged: [], tokens: [] };
+  const server = createServer(async (req, res) =>
   {
     const url = new URL(req.url, 'http://127.0.0.1:' + server.address().port);
     const say = (o) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(o)); };
@@ -29,6 +29,9 @@ const google = async (t) =>
     }
     if (url.pathname === '/token')
     {
+      let form = '';
+      for await (const part of req) form += part;
+      who.exchanged.push(new URLSearchParams(form).get('redirect_uri'));
       if (who.wrong) return who.wrong(res);
       const part = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
       const claims = { iss: url.origin, sub: 'account of ' + who.email, email: who.email, email_verified: who.verified, name: who.name };
@@ -316,6 +319,47 @@ test('signing in through the window that opens', async (t) =>
     same(who.asked.join('|'), '|select_account');
   }
   finally { who.stop(); }
+});
+
+// Starts a sign-in and gives back where Google is told to send the person
+const startsSignIn = (t, headers) => new Promise((ok, bad) => request(t.aether.base + '/authopenid?provider=G', { headers }, (res) => { res.resume(); ok(new URL(res.headers.location).searchParams.get('redirect_uri')); }).on('error', bad).end());
+
+test('a stranger who starts a sign-in does not disturb that of others', async (t) =>
+{
+  const who = await google(t), own = t.aether.base + '/authopenid';
+  try
+  {
+    const p = await t.page({ session: 'nobody5' });
+    await p.goto(t.aether.base);
+    await p.until('document.getElementById("logbuttons")');
+    who.email = t.user + '@example.org';
+    let said;
+    // While the person chooses the account
+    who.meanwhile = () => { said = startsSignIn(t, { Referer: 'http://elsewhere.example/page' }); };
+    await p.click('.button[login=G]');
+    await p.until(page + '.includes("You are signed in as ' + t.user + '@example.org")');
+    await said;
+    same(who.back.join(), own);
+    same(who.exchanged.join(), own, 'the return address of this very sign-in');
+    // A link on another site says nothing about this server; a page of its own knows how it is reached
+    same(await startsSignIn(t, { Referer: 'http://elsewhere.example/page', 'Sec-Fetch-Site': 'cross-site' }), own);
+    same(await startsSignIn(t, { Referer: 'https://aether.example/', 'Sec-Fetch-Site': 'same-origin' }), 'https://aether.example/authopenid');
+    same(await startsSignIn(t, { 'X-Forwarded-Proto': 'https', Host: 'aether.example' }), 'https://aether.example/authopenid', 'without a page that says it');
+  }
+  finally { who.stop(); }
+});
+
+// What a page sends whose login has ended meanwhile is not kept, but it is answered: the page shows the sign-in
+test('a large form without a login is answered and not kept', async (t) =>
+{
+  const p = await t.open('README.md', { apart: true });
+  await t.aether.end(t.session);
+  for (const [path, type, body] of [['/save/Projects/box/README.md', 'application/x-www-form-urlencoded', 'x='], ['/imagesave/Projects/box/a.png', 'multipart/form-data; boundary=x', '--x\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\n\r\n']])
+  {
+    const said = await p.eval('fetch(' + JSON.stringify(path + '?ajaxcall=1') + ',{method:"POST",headers:{"Content-Type":' + JSON.stringify(type) + '},body:' + JSON.stringify(body) + '+"a".repeat(8000000)}).then(function(r){return r.text().then(function(x){return r.status+" "+r.headers.get("content-type")+" "+x.includes("logbuttons")})})');
+    same(said, '200 text/xml; charset=UTF-8 true', path);
+  }
+  check(!existsSync(t.path('a.png')));
 });
 
 // Whatever goes wrong between Aether and Google, nobody is signed in then, and the window must not say so

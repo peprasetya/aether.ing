@@ -62,7 +62,7 @@ public class FileUploadParser
     try (InputStream in=request.getInputStream())
     {
       byte[] boundaryBytes=(boundary).getBytes();
-      byte[] requestBody=in.readAllBytes();
+      byte[] requestBody=request.readBody(WebRequest.MAX_UPLOAD_BYTES);
 
       // Check if the received data is smaller than expected.
       // This indicates truncation, likely due to a server-side request size limit.

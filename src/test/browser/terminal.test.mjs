@@ -99,3 +99,71 @@ test('a terminal ends with the login', async (t) =>
   }
   finally { box.stop(); }
 });
+
+// The project of the SSH server, open in a page of its own
+const sshProject = async (t, box, name) =>
+{
+  const session = await t.aether.login(name, t.files, true);
+  await t.aether.drive(name, 'open');
+  const p = await t.open('README.md', { session, apart: true });
+  await p.eval('showDialog("provider","")');
+  await p.until('document.querySelector("#dialog input[name=providername]")');
+  await p.eval('(function(){var f=document.querySelector("#dialog input[name=providername]").form,v=' + JSON.stringify({ providername: 'box', sshhost: '127.0.0.1', sshport: String(box.port), sshuser: userInfo().username, sshroot: t.files }) + ';Object.keys(v).forEach(function(k){f.elements[k].value=v[k]})})()');
+  await p.click('js:document.querySelector("#dialog input[name=providername]").form.querySelector("button[type=submit]")');
+  await p.until('document.getElementById("aether-pubkey")');
+  box.allow(await p.eval('document.getElementById("aether-pubkey").value'));
+  await p.goto(t.aether.base + '/tree/SSH%20box/box');
+  await p.until('window.workingDir === "SSH box/box" && ws && ws.readyState === 1 && document.querySelectorAll("#menu li").length > 0');
+  return p;
+};
+
+test('the verify command of a project runs only when it is allowed', async (t) =>
+{
+  if (!existsSync(SSHD) || !SFTP) return;
+  const box = await sshServer();
+  try
+  {
+    const p = await sshProject(t, box, 'verify' + t.user), ran = t.path('ran.txt');
+    const ask = (agent, text) => p.eval('document.getElementById("agent-select").value=' + JSON.stringify(agent) + ';onAgentChange();document.getElementById("chat-input").value=' + JSON.stringify(text) + ';sendChatMessage()');
+    const asked = '!document.getElementById("permission-modal").classList.contains("hidden")', history = 'document.getElementById("chat-history").innerText', answers = () => t.model.requests.at(-1).messages.filter((m) => m.role === 'tool').map((m) => m.content).join('\n');
+    const finish = { tool: 'finish', args: { summary: 'All of it.' } };
+
+    // The AI writes the command itself, which this agent may do without a question, and ends its work
+    t.write('AGENTS.md', '# Box\n');
+    t.model.reply = (a, done) => [{ tool: 'patchFile', args: { path: 'AGENTS.md', edits: [{ old_text: '# Box', new_text: '# Box\nVerify: echo ran >> ran.txt' }] } }, finish, finish, 'It is finished.'][done];
+    await ask('task-manager', 'do it');
+    await p.until(asked);
+    const card = await p.eval('document.getElementById("permission-modal").innerText');
+    check(card.includes('echo ran >> ran.txt') && card.includes('AGENTS.md'), card);
+    if (process.env.SHOTS) await p.shot(join(process.env.SHOTS, 'verify-question.png'));
+    await sleep(500);
+    check(!existsSync(ran), 'it ran before anybody answered');
+
+    // No, and why: the AI hears it, and is asked about again when it tries once more
+    await p.eval('document.getElementById("permission-reason").value="use the tests";respondPermission(false)');
+    await p.until(asked);
+    check(!existsSync(ran), 'it ran although it was refused');
+    check(answers().includes('STOP GATE FAILED') && answers().includes('use the tests'), answers());
+    await p.eval('respondPermission(true)');
+    await p.until(history + '.includes("It is finished.") && !window.aiWorking');
+    same(readFileSync(ran, 'utf8'), 'ran\n');
+
+    // A plain no: the work can end, and it says that nothing was checked
+    t.model.reply = (a, done) => [finish, 'Finished without it.'][done];
+    await ask('task-manager', 'and again');
+    await p.until(asked);
+    await p.eval('respondPermission(false)');
+    await p.until(history + '.includes("Finished without it.") && !window.aiWorking');
+    check((await p.eval(history)).includes('Not run: the user did not allow'), await p.eval(history));
+    same(readFileSync(ran, 'utf8'), 'ran\n', 'it ran although it was refused');
+
+    // An agent that has no such tools gets neither the command nor the check that would run it
+    t.model.reply = (a, done) => [finish, { tool: 'runCommand', args: { command: 'echo ran >> ran.txt' } }, 'I cannot do that.'][done];
+    await ask('general', 'hello');
+    await p.until(history + '.includes("I cannot do that.") && !window.aiWorking');
+    check(answers().includes('You have no tool "finish"') && answers().includes('You have no tool "runCommand"'), answers());
+    check(!await p.eval(asked));
+    same(readFileSync(ran, 'utf8'), 'ran\n');
+  }
+  finally { box.stop(); }
+});

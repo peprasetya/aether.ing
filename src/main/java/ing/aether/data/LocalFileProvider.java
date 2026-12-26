@@ -107,20 +107,42 @@ public class LocalFileProvider implements FileProvider
   @Override
   public void delete(String path, boolean recursive) throws Exception
   {
-    File file = resolve(path);
-    if (!file.exists()) throw new FileNotFoundException("Not found: " + path);
+    File file = resolveEntry(path);
+    if (!Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) throw new FileNotFoundException("Not found: " + path);
     if (recursive) deleteRecursive(file);
     else if (!file.delete()) throw new IOException("Failed to delete: " + path + (file.isDirectory() ? " (directory not empty?)" : ""));
   }
 
   private void deleteRecursive(File file) throws IOException
   {
-    if (file.isDirectory())
+    // A link goes, what it points to stays: that may be another project, or lie outside this storage
+    if (isFolderItself(file))
     {
       File[] children = file.listFiles();
       if (children != null) for (File child : children) deleteRecursive(child);
     }
     if (!file.delete()) throw new IOException("Failed to delete: " + file.getPath());
+  }
+
+  // Windows has links ("junctions") that count as folders: those are "other" as well
+  private static boolean isFolderItself(File file) throws IOException
+  {
+    java.nio.file.attribute.BasicFileAttributes own = Files.readAttributes(file.toPath(), java.nio.file.attribute.BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+    return own.isDirectory() && !own.isOther();
+  }
+
+  // The entry of that name, for what happens to a link and not to its target: the folder it lies in has to be in reach,
+  // where it points to does not matter
+  private File resolveEntry(String path)
+  {
+    int slash = path == null ? -1 : path.lastIndexOf('/');
+    String name = path == null ? "" : path.substring(slash + 1);
+    if (slash > 0 && !name.isEmpty() && !name.equals(".") && !name.equals(".."))
+    {
+      File entry = new File(resolve(path.substring(0, slash)), name);
+      if (Files.isSymbolicLink(entry.toPath())) return entry;
+    }
+    return resolve(path);
   }
 
   @Override

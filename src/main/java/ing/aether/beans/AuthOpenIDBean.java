@@ -40,9 +40,11 @@ public class AuthOpenIDBean extends BeanObject
   private static final String OpenIDSession="oidState";
   private static final String OpenIDProvider="oidProvider";
   private static final String OpenIDReferrer="oidReferrer";
+  private static final String OpenIDRedirect="oidRedirect";
   private static final String OpenIDRefused="oidRefused";
   
-  private static ArrayList<OpenID> openIds=null;
+  // Never changed, only replaced: others look into it while it is loaded again
+  private static volatile ArrayList<OpenID> openIds=null;
   private static long configCheck=0;
   private static final JSON json = new JSON();
 
@@ -55,13 +57,14 @@ public class AuthOpenIDBean extends BeanObject
   @SuppressWarnings("unchecked")
   private static void initialize()
   {
+    ArrayList<OpenID> loaded=new ArrayList<OpenID>();
     if (openIds==null || configCheck<System.currentTimeMillis()) try
     {
-      if (openIds==null)openIds=new ArrayList<OpenID>(); else openIds.clear();
       Object[] auth=Aether.getProperties(Aether.PropAuth);
       if (auth==null || auth.length==0)
       {
         System.out.println("Authentication is not SET!!!!");
+        openIds=loaded;
         return;
       }
       for (int i=0;i<auth.length;i++)
@@ -99,21 +102,25 @@ public class AuthOpenIDBean extends BeanObject
         ArrayList<String> loginOptions=new ArrayList<>();
         if (ath.containsKey(PropAuthPrompUser) && (Boolean)ath.get(PropAuthPrompUser))loginOptions.add("prompt=select_account");
 
-        openIds.add(new OpenID(provider,ath.containsKey(PropAuthDomain)?(String)ath.get(PropAuthDomain):null,config,(String)ath.get(PropAuthClientID),(String)ath.get(PropAuthSecret),scope,String.join("&",options),String.join("&",loginOptions)));
+        loaded.add(new OpenID(provider,ath.containsKey(PropAuthDomain)?(String)ath.get(PropAuthDomain):null,config,(String)ath.get(PropAuthClientID),(String)ath.get(PropAuthSecret),scope,String.join("&",options),String.join("&",loginOptions)));
       }
-      if (openIds.size()==0)System.out.println("No Valid Authentication Config!!");
+      if (loaded.size()==0)System.out.println("No Valid Authentication Config!!");
       //scope="openid email profile https://www.googleapis.com/auth/drive";
+      openIds=loaded;
       configCheck=System.currentTimeMillis()+3600000L;
     } catch (IOException e)
     {
-      System.out.println("WARN: auth config load failed: "+e.getMessage()+" (configs: "+openIds.size()+")");
+      System.out.println("WARN: auth config load failed: "+e.getMessage()+" (configs: "+loaded.size()+")");
+      // What is known already goes on being used
+      if (openIds==null) openIds=loaded;
     }
 
   }
   
   private static OpenID getOpenID(char provider,String domain)
   {
-    for (OpenID ch:openIds)
+    ArrayList<OpenID> known=openIds;
+    if (known!=null) for (OpenID ch:known)
       if (ch.getProviderCode()==provider && (ch.getDomain()==null || ch.getDomain().equals(domain)))return ch;
     return null;
   }
@@ -175,11 +182,17 @@ public class AuthOpenIDBean extends BeanObject
         session.setAttribute(OpenIDSession,state);
         session.setAttribute(OpenIDProvider,provcall);
         referrer=request.getHeader(HEADERREFERER);
-        if (referrer==null || referrer.length()==0) referrer=request.getRequestURL().toString();
+        // How this server is reached from outside, only a page of its own can say. A link on another site says that one
+        if (referrer==null || referrer.length()==0 || ing.aether.web.Dispatcher.foreignOrigin(request))
+        {
+          referrer=request.getRequestURL().toString();
+          if (request.isSecure() && referrer.startsWith("http:")) referrer="https"+referrer.substring(4);
+        }
         session.setAttribute(OpenIDReferrer,referrer);
         int idx=referrer.indexOf('/',9);
         String base=idx==-1?referrer:referrer.substring(0,idx+1);
         if (!base.endsWith("/")) base+="/";
+        session.setAttribute(OpenIDRedirect,base+COMMAND);
         // Second character of the provider call selects the step: 'D' asks for the Drive
         // grant with the full configured scope, anything else is the identity-only login
         // Whoever was turned away is asked which account it shall be: Google would answer with the same one again
@@ -209,6 +222,8 @@ public class AuthOpenIDBean extends BeanObject
         session.removeAttribute(OpenIDSession);
         session.removeAttribute(OpenIDProvider);
         session.removeAttribute(OpenIDReferrer);
+        String redirectURI=(String)session.getAttribute(OpenIDRedirect);
+        session.removeAttribute(OpenIDRedirect);
         char provider=type.charAt(0);
         char mode='L';
         if (type.length()>1)mode=type.charAt(1);
@@ -221,7 +236,7 @@ public class AuthOpenIDBean extends BeanObject
         int tCount=0;
         for (tCount=0;tCount<3;tCount++)try
         {
-          Map<String, Object> tokens=oconf.exchangeCode(oiCode);
+          Map<String, Object> tokens=oconf.exchangeCode(oiCode,redirectURI);
           if (!tokens.containsKey(KeyIDToken))
           {
             System.out.println("WARN: OpenID code exchange returned no ID token ("+provider+")");

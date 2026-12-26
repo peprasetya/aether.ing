@@ -1,14 +1,17 @@
 package ing.aether.test;
 
 import static ing.aether.test.UnitTests.check;
+import static ing.aether.test.UnitTests.same;
 
 import java.lang.reflect.Field;
 import java.util.HashMap;
 import java.util.Map;
+import java.io.InputStream;
 
 import ing.aether.Aether;
 import ing.aether.tools.ai.run.RunSession;
 import ing.aether.web.Dispatcher;
+import ing.aether.web.WebRequest;
 import ing.aether.web.SessionStore;
 import ing.aether.web.WebSession;
 
@@ -124,6 +127,78 @@ public class AccessTests
       check(!Aether.isAllowed("ida@example.org"), "the other way round");
       check(Aether.isAllowed("\u0131da@example.org"), "written the same");
     });
+  }
+
+  /** A form of any length that is made up while it is read. */
+  private static class Form extends WebRequest
+  {
+    final long length;
+    final String type;
+    final boolean announced;
+    long taken = 0;
+
+    Form(long length, String type, boolean announced)
+    {
+      this.length = length;
+      this.type = type;
+      this.announced = announced;
+    }
+
+    @Override public String getMethod() { return "POST"; }
+    @Override public String getRequestURI() { return "/save/x"; }
+    @Override public String getQueryString() { return "ajaxcall=1"; }
+    @Override public String getHeader(String name) { return "Content-Type".equals(name) ? type : "Content-Length".equals(name) && announced ? String.valueOf(length) : null; }
+    @Override public String getScheme() { return "http"; }
+    @Override public String getServerName() { return "localhost"; }
+    @Override public int getServerPort() { return 80; }
+    @Override public String getRemoteAddr() { return "127.0.0.1"; }
+
+    @Override
+    public InputStream getInputStream()
+    {
+      return new InputStream()
+      {
+        @Override public int read() { return taken++ < length ? 'a' : -1; }
+        @Override public int read(byte[] b, int off, int len)
+        {
+          int n = (int) Math.min(len, length - taken);
+          if (n <= 0) return -1;
+          java.util.Arrays.fill(b, off, off + n, (byte) 'a');
+          taken += n;
+          return n;
+        }
+      };
+    }
+  }
+
+  // A body is kept in memory. Of somebody who is not signed in only a small one is, but all of it is taken from the line:
+  // otherwise a page whose login has ended would not hear about it
+  public static void littleIsKeptOfAStrangersForm() throws Exception
+  {
+    String form = "application/x-www-form-urlencoded", uploads = "multipart/form-data; boundary=x";
+    for (boolean announced : new boolean[] { true, false })
+    {
+      Form large = new Form(20_000_000, form, announced);
+      same(large.getParameterNames(), java.util.Set.of("ajaxcall"), "what stands in the address counts");
+      same(large.taken, large.length, "the rest is taken");
+      Form files = new Form(20_000_000, uploads, announced);
+      try
+      {
+        ing.aether.tools.FileUploadParser.parse(files);
+        throw new AssertionError("an upload of a stranger is read");
+      }
+      catch (java.io.IOException e) {}
+      same(files.taken, files.length, "the rest of the upload is taken");
+      Form small = new Form(50_000, form, announced);
+      same(small.getParameterNames().size(), 2, "the setup and sign-in pages go on working");
+      Form mine = new Form(20_000_000, form, announced);
+      mine.setSignedIn(true);
+      same(mine.getParameterNames().size(), 2, "a large file of somebody who is signed in");
+      Form photos = new Form(20_000_000, uploads, announced);
+      photos.setSignedIn(true);
+      ing.aether.tools.FileUploadParser.parse(photos);
+      same(photos.taken, photos.length, "and their uploads");
+    }
   }
 
   // The page asks its server for the address it was opened under: under "//name/..." that would be the host "name",

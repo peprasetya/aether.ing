@@ -351,7 +351,8 @@ public class SshFileProvider implements FileProvider
     try
     {
       String rp = remote(path);
-      SftpATTRS attrs = ch.stat(rp);
+      // Not stat: a link goes, the folder it points to stays
+      SftpATTRS attrs = ch.lstat(rp);
       if (attrs.isDir())
       {
         if (recursive) deleteRecursive(ch, rp);

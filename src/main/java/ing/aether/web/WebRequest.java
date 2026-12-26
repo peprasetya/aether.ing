@@ -23,6 +23,10 @@ public abstract class WebRequest
 {
   // The largest form body that is read (a saved file travels as a form field)
   public static final int MAX_FORM_BYTES = 50 * 1000 * 1000;
+  // The largest form with uploads: the 100 MB of files the pages allow, and what stands around them
+  public static final int MAX_UPLOAD_BYTES = 101 * 1024 * 1024;
+  // The largest form of somebody who is not signed in. The setup and sign-in pages send less than one of these
+  public static final int MAX_STRANGER_BYTES = 64 * 1000;
   // More parameters than any page of Aether sends; the rest of a request that has more is ignored
   public static final int MAX_PARAMETERS = 2000;
 
@@ -30,6 +34,7 @@ public abstract class WebRequest
   private final Map<String, Object> attributes = new HashMap<>();
   private WebResponse response;
   private WebSession session;
+  private boolean signedIn = false;
 
   public abstract String getMethod();
   // The path as it was sent: not decoded, without the query
@@ -46,6 +51,12 @@ public abstract class WebRequest
   public void setResponse(WebResponse response)
   {
     this.response = response;
+  }
+
+  // Said before the parameters are asked for. Until then little is read: a body is kept in memory
+  public void setSignedIn(boolean signedIn)
+  {
+    this.signedIn = signedIn;
   }
 
   public String getContentType()
@@ -119,9 +130,12 @@ public abstract class WebRequest
     return map;
   }
 
-  private byte[] readBody(int max) throws IOException
+  // The whole body, for somebody who is not signed in only up to MAX_STRANGER_BYTES
+  public byte[] readBody(int most) throws IOException
   {
+    int max = signedIn ? most : Math.min(most, MAX_STRANGER_BYTES);
     long declared = getContentLengthLong();
+    if (!signedIn && declared > max) skipBody();
     if (declared > max) throw new IOException("the form is " + declared + " bytes, more than the " + max + " that are accepted");
     // Grows with what really arrives: the announced length is only a claim
     ByteArrayOutputStream out = new ByteArrayOutputStream((int) Math.max(8192, Math.min(declared, 256 * 1024)));
@@ -130,10 +144,23 @@ public abstract class WebRequest
     int n;
     while ((n = in.read(buffer)) > 0)
     {
-      if (out.size() + n > max) throw new IOException("the form is larger than the " + max + " bytes that are accepted");
+      if (out.size() + n > max)
+      {
+        if (!signedIn) skipBody();
+        throw new IOException("the form is larger than the " + max + " bytes that are accepted");
+      }
       out.write(buffer, 0, n);
     }
     return out.toByteArray();
+  }
+
+  // Read and thrown away: a browser whose login has ended hears about it only when its form has been taken
+  private void skipBody() throws IOException
+  {
+    byte[] buffer = new byte[16384];
+    InputStream in = getInputStream();
+    long skipped = 0;
+    for (int n; skipped < MAX_UPLOAD_BYTES && (n = in.read(buffer)) > 0; ) skipped += n;
   }
 
   private static void addParameters(Map<String, List<String>> map, String encoded, int[] count)

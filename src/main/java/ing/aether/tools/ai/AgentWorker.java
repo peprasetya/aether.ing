@@ -2674,16 +2674,50 @@ public class AgentWorker
       String name = (String) function.get("name");
       Map<String, Object> args = (Map<String, Object>) function.get("arguments");
       String callId = (String) tc.get("id");
-      try { executeSingleTool(session, httpSessionId, history, name, args, callId, model, thinkingMode, useHistory, 0); }
+      try { executeSingleTool(session, httpSessionId, history, name, args, callId, model, thinkingMode, useHistory, 0, toolNames); }
       catch (InterruptedException ie) { Thread.currentThread().interrupt(); return; } // user stop: end the turn, do not resume the model
     }
     if (Thread.currentThread().isInterrupted()) return;
     streamOllama(session, model, thinkingMode, systemPrompt, contextBlock, userPrompt, history, responseType, responseTarget, toolNames, useHistory);
   }
 
+  // Asks the user on every device and waits for the answer, {Boolean granted, String reason, Boolean always}. What was
+  // allowed always is not asked again in this run (RunPolicy)
+  public static Object[] askPermission(String httpSessionId, String tool, Map<String, Object> req) throws InterruptedException
+  {
+    // Register the queue BEFORE asking the UI, so an instant answer cannot be lost
+    BlockingQueue<Object[]> queue = new ArrayBlockingQueue<>(1);
+    permissionQueues.put(httpSessionId, queue);
+    req.put("type", "permission_request");
+    req.put("tool", tool);
+    if (RunManager.isRun(httpSessionId)) req.put("canAlways", true);
+    AetherWebSocket.sendToSession(httpSessionId, req);
+    try
+    {
+      Object[] answer = queue.take(); // Blocks until UI responds (a parked virtual thread in a run)
+      AetherWebSocket.sendToSession(httpSessionId, Map.of("type", "approval_resolved", "kind", "permission", "granted", Boolean.TRUE.equals(answer[0])));
+      // "Always allow for this run": later calls of the same tool skip the prompt
+      AgentRun permRun = RunManager.get(httpSessionId);
+      if (permRun != null && Boolean.TRUE.equals(answer[0]) && answer.length > 2 && Boolean.TRUE.equals(answer[2])) permRun.alwaysAllow.add(tool);
+      return answer;
+    }
+    finally
+    {
+      permissionQueues.remove(httpSessionId, queue);
+      // Answered (or aborted): drop the buffered card so reconnects don't replay a stale approval
+      AetherWebSocket.removeBufferedType(httpSessionId, "permission_request");
+    }
+  }
+
+  // Whether the model was given this tool. It can name any other as well, and what it reads may talk it into that
+  private static boolean isGiven(List<String> toolNames, String name)
+  {
+    return toolNames != null && toolNames.contains(McpClient.isMcpTool(name) ? "mcp" : name);
+  }
+
   // One tool execution: permission gating, blocking user round-trips, WS transparency cards, history log.
   // depth > 0 marks a sub-agent's nested call ("sub" flag on every card); InterruptedException always propagates.
-  private static void executeSingleTool(WebSession session, String httpSessionId, List<Map<String, Object>> history, String name, Map<String, Object> args, String callId, String model, String thinkingMode, boolean useHistory, int depth) throws InterruptedException
+  private static void executeSingleTool(WebSession session, String httpSessionId, List<Map<String, Object>> history, String name, Map<String, Object> args, String callId, String model, String thinkingMode, boolean useHistory, int depth, List<String> toolNames) throws InterruptedException
   {
       String logAction = McpClient.isMcpTool(name) ? McpClient.describe(session, name) : "🛠️ Calling tool: " + name;
       // An MCP tool's "path" is the outside server's business, not a file of the project
@@ -2733,6 +2767,8 @@ public class AgentWorker
       String result = "Error executing tool.";
       boolean toolError = false;
       try {
+        if (!isGiven(toolNames, name)) throw new Exception("You have no tool \"" + name + "\". Your tools: " + (toolNames == null || toolNames.isEmpty() ? "none" : String.join(", ", toolNames)) + ".");
+
         // Existing files must be modified via patchFile: auto-reject overwrites without user interaction
         // and hand the model the current content so it can patch instead. A "no" is asked again: when the storage
         // did not answer above, this is an error, and no file is replaced as if it were a new one
@@ -2749,37 +2785,18 @@ public class AgentWorker
         if (RunPolicy.DENY.equals(decision)) throw new Exception("Denied by the agent's tool policy: " + name + (pathArg != null ? " on " + pathArg : "") + " is not allowed. Choose another approach or ask the user.");
         if (RunPolicy.ASK.equals(decision))
         {
-          // Register the queue BEFORE asking the UI, so an instant answer cannot be lost
-          BlockingQueue<Object[]> queue = new ArrayBlockingQueue<>(1);
-          permissionQueues.put(httpSessionId, queue);
-
           Map<String, Object> req = new HashMap<>();
-          req.put("type", "permission_request");
-          req.put("tool", name);
           req.put("args", args);
           req.put("message", logAction); // Pass the descriptive message for consent
           if (depth > 0) req.put("sub", true);
-          if (RunManager.isRun(httpSessionId)) req.put("canAlways", true);
           // Authoritative server-side path resolution so the client opens the right file for review
           if (pathArg != null) req.put("fullpath", AITools.resolveFullPath(session, pathArg));
-          AetherWebSocket.sendToSession(httpSessionId, req);
-
-          try {
-            Object[] answer = queue.take(); // Blocks until UI responds (a parked virtual thread in a run)
-            AetherWebSocket.sendToSession(httpSessionId, Map.of("type", "approval_resolved", "kind", "permission", "granted", Boolean.TRUE.equals(answer[0])));
-            // "Always allow for this run": later calls of the same tool skip the prompt
-            AgentRun permRun = RunManager.get(httpSessionId);
-            if (permRun != null && Boolean.TRUE.equals(answer[0]) && answer.length > 2 && Boolean.TRUE.equals(answer[2])) permRun.alwaysAllow.add(name);
-            if (!Boolean.TRUE.equals(answer[0]))
-            {
-              String reason = answer[1] instanceof String ? ((String) answer[1]).trim() : null;
-              if (reason != null && !reason.isEmpty()) throw new Exception("Rejected by user with reason: " + reason);
-              throw new Exception("Rejected by user.");
-            }
-          } finally {
-            permissionQueues.remove(httpSessionId, queue);
-            // Answered (or aborted): drop the buffered card so reconnects don't replay a stale approval
-            AetherWebSocket.removeBufferedType(httpSessionId, "permission_request");
+          Object[] answer = askPermission(httpSessionId, name, req);
+          if (!Boolean.TRUE.equals(answer[0]))
+          {
+            String reason = answer[1] instanceof String ? ((String) answer[1]).trim() : null;
+            if (reason != null && !reason.isEmpty()) throw new Exception("Rejected by user with reason: " + reason);
+            throw new Exception("Rejected by user.");
           }
         }
 
@@ -3138,7 +3155,7 @@ public class AgentWorker
       {
         Map<String, Object> tc = (Map<String, Object>) tcObj;
         Map<String, Object> fn = (Map<String, Object>) tc.get("function");
-        executeSingleTool(session, httpSessionId, subHistory, (String) fn.get("name"), (Map<String, Object>) fn.get("arguments"), (String) tc.get("id"), model, thinkingMode, false, 1);
+        executeSingleTool(session, httpSessionId, subHistory, (String) fn.get("name"), (Map<String, Object>) fn.get("arguments"), (String) tc.get("id"), model, thinkingMode, false, 1, subTools);
       }
     }
     return "Sub-task stopped after " + SUB_MAX_ROUNDS + " rounds without finishing. Partial work may exist; re-check the todo list and files.";

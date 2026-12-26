@@ -120,12 +120,18 @@ public class ApprovalTests
     /** One tool call of the AI. It must come to an end: a lost answer would leave it waiting for good. */
     Thread call(String tool, Map<String, Object> args) throws Exception
     {
-      Method single = AgentWorker.class.getDeclaredMethod("executeSingleTool", WebSession.class, String.class, List.class, String.class, Map.class, String.class, String.class, String.class, boolean.class, int.class);
+      return call(tool, args, List.of(tool));
+    }
+
+    // given: the tools of the agent
+    Thread call(String tool, Map<String, Object> args, List<String> given) throws Exception
+    {
+      Method single = AgentWorker.class.getDeclaredMethod("executeSingleTool", WebSession.class, String.class, List.class, String.class, Map.class, String.class, String.class, String.class, boolean.class, int.class, List.class);
       single.setAccessible(true);
       List<Map<String, Object>> history = new ArrayList<>();
       return start(() ->
       {
-        single.invoke(null, session, run.runId, history, tool, args, "call-1", "none", null, false, 0);
+        single.invoke(null, session, run.runId, history, tool, args, "call-1", "none", null, false, 0, given);
         return new JSON().toJSON(history);
       });
     }
@@ -182,6 +188,21 @@ public class ApprovalTests
       check(new File(s.box, "a.txt").exists(), "the file is made: " + s.outcome.get());
       same(Files.readString(new File(s.box, "a.txt").toPath()), "made", "with its text");
       s.settled("permission_request");
+    }
+  }
+
+  // A model can name any tool, also one it was never told about
+  public static void aToolTheAgentDoesNotHaveIsRefused() throws Exception
+  {
+    try (Scene s = new Scene("given", m -> AgentWorker.handlePermission("run-given", true, null, false)))
+    {
+      for (String tool : List.of("createFile", "finish", "runCommand", "mcp__docs__write", ""))
+      {
+        s.ends(s.call(tool, new HashMap<>(Map.of("path", "a.txt", "content", "made", "command", "true")), List.of("readFile", "askUser")));
+        check(String.valueOf(s.outcome.get()).contains("You have no tool") && String.valueOf(s.outcome.get()).contains("readFile, askUser"), tool + ": " + s.outcome.get());
+      }
+      check(!new File(s.box, "a.txt").exists() && !s.run.finished, "nothing happened");
+      check(!s.computer.types().contains("permission_request"), "and nobody was asked");
     }
   }
 

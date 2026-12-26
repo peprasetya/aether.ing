@@ -289,6 +289,47 @@ public class StorageTests
     same(drive.getVersion("mydrive/notes"), null, "a folder has none");
   }
 
+  // Two projects side by side, the first with links into the second: to a folder, to a file, and one in a folder of its own
+  static java.nio.file.Path linked() throws Exception
+  {
+    java.nio.file.Path root = java.nio.file.Files.createTempDirectory("aether-links"), other = root.resolve("other/deep");
+    java.nio.file.Files.createDirectories(other);
+    java.nio.file.Files.createDirectories(root.resolve("box/sub/real"));
+    java.nio.file.Files.write(other.resolve("kept.txt"), "kept".getBytes());
+    java.nio.file.Files.write(root.resolve("box/sub/real/a.txt"), "a".getBytes());
+    java.nio.file.Files.createSymbolicLink(root.resolve("box/folder"), root.resolve("other"));
+    java.nio.file.Files.createSymbolicLink(root.resolve("box/file"), other.resolve("kept.txt"));
+    java.nio.file.Files.createSymbolicLink(root.resolve("box/nowhere"), root.resolve("gone"));
+    java.nio.file.Files.createSymbolicLink(root.resolve("box/sub/folder"), root.resolve("other"));
+    return root;
+  }
+
+  // Deletes the links one by one and then the folder with the last one in it
+  static void deleteLinks(ing.aether.data.FileProvider p, java.nio.file.Path root) throws Exception
+  {
+    for (String link : new String[] { "box/folder", "box/file", "box/nowhere" })
+    {
+      p.delete(link, true);
+      check(!java.nio.file.Files.exists(root.resolve(link), java.nio.file.LinkOption.NOFOLLOW_LINKS), link + " is deleted");
+      check(java.nio.file.Files.exists(root.resolve("other/deep/kept.txt")), link + " took what it points to with it");
+    }
+    p.delete("box/sub", true);
+    check(!java.nio.file.Files.exists(root.resolve("box/sub")), "a folder goes with all that is in it");
+    check(java.nio.file.Files.exists(root.resolve("other/deep/kept.txt")), "a link inside took what it points to with it");
+  }
+
+  public static void aDeletedLinkLeavesWhatItPointsTo() throws Exception
+  {
+    java.nio.file.Path root = linked();
+    deleteLinks(new ing.aether.data.LocalFileProvider("u", root.toString(), "Disk"), root);
+    // The folder of --local: the links lead out of it. They can be deleted, and nothing beside the folder is in reach
+    java.nio.file.Path again = linked();
+    ing.aether.data.LocalFolder local = new ing.aether.data.LocalFolder("u", again.resolve("box").toFile(), "Disk");
+    for (String path : new String[] { "other", "other/deep", "box/../other", "box/folder/deep", "box/folder/deep/kept.txt" }) check(fails(() -> { local.delete(path, true); return null; }), path + " is out of reach");
+    check(java.nio.file.Files.exists(again.resolve("other/deep/kept.txt")), "and stays");
+    deleteLinks(local, again);
+  }
+
   // A folder called "files" used to cut the path: deleting files/old.txt asked the storage to delete the project
   public static void theAiReachesFoldersOfAnyName() throws Exception
   {

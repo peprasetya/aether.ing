@@ -7883,7 +7883,7 @@ function uploadBytes(path, blob, filename, callback)
   form.append('ajaxcall', '1');
   form.append('file', blob, filename);
   const xhr = new XMLHttpRequest();
-  xhr.open('POST', '/imagesave/' + encodePath(path), true);
+  xhr.open('POST', '/imagesave/' + encodePath(path) + '?ajaxcall=1', true);
   xhr.onreadystatechange = function()
   {
     if (xhr.readyState !== 4) return;
@@ -8952,7 +8952,7 @@ function submitVoiceClone(form)
     btn.textContent = 'Cloning…';
   }
   const xhr = new XMLHttpRequest();
-  xhr.open('POST', '/voices', true);
+  xhr.open('POST', '/voices?ajaxcall=1', true);
   xhr.onreadystatechange = function()
   {
     if (xhr.readyState !== 4) return;
@@ -9501,7 +9501,7 @@ function submitDocMedia()
   if (btn) btn.disabled = true;
 
   const xhr = new XMLHttpRequest();
-  xhr.open('POST', '/docmedia/' + encodePath(currentFileUrl), true);
+  xhr.open('POST', '/docmedia/' + encodePath(currentFileUrl) + '?ajaxcall=1', true);
   xhr.upload.onprogress = function(e)
   {
     if (btn && e.lengthComputable) btn.textContent = 'Uploading ' + Math.round(e.loaded / e.total * 100) + '%';

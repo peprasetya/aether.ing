@@ -88,6 +88,8 @@ public class SearchTests
       check(!after.equals(before) && after.equals(p.getVersion("box/src/Server.java")), "it follows the content");
       same(p.getVersion("box/src/none"), null, "none for a file that is not there");
       same(p.getVersion("box/src"), null, "none for a folder");
+      Path links = StorageTests.linked();
+      StorageTests.deleteLinks(new SshFileProvider("u", "SSH links", "SSH links", "127.0.0.1", port, System.getProperty("user.name"), new String(Files.readAllBytes(work.resolve("user"))), new String(Files.readAllBytes(work.resolve("user.pub"))), links.toString()), links);
       deadLine(port, work);
     }
     finally

@@ -17,7 +17,6 @@ public class OpenID
   private String scope=null;
   private String authOption=null;
   private String loginOption=null;
-  private String redirectURI=null;
   private Map<String, Object> configuration=null;
   private Map<String, Object> jwks=null;
   private final JSON json = new JSON();
@@ -74,20 +73,20 @@ public class OpenID
       String url=(String)configuration.get("authorization_endpoint");
       if (url!=null)
       {
-        this.redirectURI=encode(redirectURI);
         if (useScope==null) useScope=scope;
-        return url+"?scope="+encode(useScope)+"&response_type=code&state="+state+"&client_id="+clientID+"&redirect_uri="+this.redirectURI+(useOption==null||useOption.length()==0?"":"&"+useOption);
+        return url+"?scope="+encode(useScope)+"&response_type=code&state="+state+"&client_id="+clientID+"&redirect_uri="+encode(redirectURI)+(useOption==null||useOption.length()==0?"":"&"+useOption);
       }
     }
     return "#";
   }
 
   @SuppressWarnings("unchecked")
-  public Map<String, Object> exchangeCode(String code) throws IOException
+  // redirectURI: the one this very sign-in was sent off with. Several people sign in at the same time
+  public Map<String, Object> exchangeCode(String code,String redirectURI) throws IOException
   {
     if (configuration!=null)
     {
-      String data="client_id="+clientID+"&client_secret="+encode(secret)+"&grant_type=authorization_code&redirect_uri="+redirectURI+"&code="+code;
+      String data="client_id="+clientID+"&client_secret="+encode(secret)+"&grant_type=authorization_code&redirect_uri="+encode(redirectURI)+"&code="+encode(code);
       HttpURLConnection urlConn=(HttpURLConnection)new URL((String)configuration.get("token_endpoint")).openConnection();
       urlConn.setRequestMethod("POST");
       urlConn.setDoInput(true);
