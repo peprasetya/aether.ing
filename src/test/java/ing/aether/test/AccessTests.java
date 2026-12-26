@@ -201,6 +201,21 @@ public class AccessTests
     }
   }
 
+  // Compared at every place of 100 MB, a long one keeps a processor busy for hours
+  public static void aLongBoundaryIsNoForm() throws Exception
+  {
+    Form form = new Form(30_000_000, "multipart/form-data; boundary=" + "a".repeat(5000), true);
+    form.setSignedIn(true);
+    long began = System.nanoTime();
+    try
+    {
+      ing.aether.tools.FileUploadParser.parse(form);
+      throw new AssertionError("it is read");
+    }
+    catch (java.io.IOException e) {}
+    check(System.nanoTime() - began < 5e9, "and at once");
+  }
+
   // The page asks its server for the address it was opened under: under "//name/..." that would be the host "name",
   // and the script in the answer of that host would run with the login of whoever followed the link
   public static void anAddressWithTwoSlashesIsNoPage()

@@ -3,5 +3,5 @@
 <% if (bean.getMessage() != null) { %>
   <message><%= bean.getMessage().replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") %></message>
 <% } %>
-  <result><%= bean.isSuccess() ? "ok" : "error" %></result>
+  <result><%= bean.isSuccess() ? "ok" : bean.isChanged() ? "changed" : "error" %></result>
 </ajax>

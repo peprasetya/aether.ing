@@ -32,6 +32,9 @@ public class RunManager
   private static final Map<String, AgentRun> runs = new ConcurrentHashMap<>();
   private static final Map<String, BlockingQueue<Map<String, Object>>> decisionQueues = new ConcurrentHashMap<>();
   private static final Map<String, List<Map<String, Object>>> userIndexCache = new ConcurrentHashMap<>();
+  // One start at a time for each user: two would work on the same chat and write over each other's text
+  private static final Map<String, Object> starting = new ConcurrentHashMap<>();
+  private static final Object INDEX_LOCK = new Object();
   private static final ScheduledExecutorService housekeeping = Executors.newSingleThreadScheduledExecutor(r ->
   {
     Thread t = new Thread(r, "run-housekeeping");
@@ -56,7 +59,12 @@ public class RunManager
 
   public static ExecutorService newExecutor()
   {
-    try { return (ExecutorService) Executors.class.getMethod("newVirtualThreadPerTaskExecutor").invoke(null); }
+    // Before Java 24 a virtual thread that waits inside "synchronized" keeps a processor's thread to itself (see HttpServer)
+    try
+    {
+      if (Runtime.version().feature() < 24) throw new ReflectiveOperationException("too early");
+      return (ExecutorService) Executors.class.getMethod("newVirtualThreadPerTaskExecutor").invoke(null);
+    }
     catch (Exception e)
     {
       return Executors.newCachedThreadPool(r ->
@@ -247,8 +255,13 @@ public class RunManager
     String modelId = (String) data.get("model_id");
     String thinking = (String) data.get("thinking_mode");
 
-    AgentRun run = newRun(http, issSubId, wd, chatId);
-    if (run == null) return null;
+    AgentRun run = null;
+    synchronized (starting.computeIfAbsent(issSubId, k -> new Object()))
+    {
+      if (activeRunFor(issSubId, wd, chatId) == null) run = newRun(http, issSubId, wd, chatId);
+    }
+    // Another message was quicker: this one goes to its run
+    if (run == null) return handleChat(http, clientId, data, contextFiles, allowed);
     if (allowed != null) run.alwaysAllow.addAll(allowed);
     run.agentId = agentRef;
     run.model = modelId;
@@ -272,19 +285,37 @@ public class RunManager
     broadcastRunUpdate(run);
     persistRegistry();
 
+    // The file a text goes into that is written into the editor
+    if (data.get("open_file") instanceof String) run.session.setAttribute("insertInto", data.get("open_file"));
+    String refused = refusedModel(run);
+    if (refused != null)
+    {
+      emit(run.runId, Map.of("type", "chat_error", "error", "The model \"" + refused + "\" is not available to you. Choose another one."), true);
+      return run.runId;
+    }
+
     final String sel = (String) data.get("selected_text");
     final String term = (String) data.get("terminal_output");
     final WebSession rs = run.session.asHttpSession();
+    final String runId = run.runId;
     AI_EXECUTOR.submit(() ->
     {
       try { AgentWorker.process(rs, agentRef, modelId, thinking, contextFiles, msg, sel, term); }
-      catch (Exception e)
+      catch (Throwable e)
       {
         e.printStackTrace();
-        emit(run.runId, Map.of("type", "chat_error", "error", "Error: " + e.getMessage()), true);
+        emit(runId, Map.of("type", "chat_error", "error", "Error: " + e.getMessage()), true);
       }
     });
-    return run.runId;
+    return runId;
+  }
+
+  // The page offers only the models the administrator allows, but a message can name any
+  private static String refusedModel(AgentRun run)
+  {
+    boolean admin = Boolean.TRUE.equals(run.session.getAttribute(Aether.SessionAdmin));
+    for (Object model : new Object[] { run.model, run.reviewerModel, run.session.getAttribute("imageModel"), run.session.getAttribute("videoModel"), run.session.getAttribute("model3dModel"), run.session.getAttribute("audioModel") }) if (model instanceof String && !ing.aether.tools.ai.LlmProviders.isAllowed((String) model, admin)) return (String) model;
+    return null;
   }
 
   private static AgentRun newRun(WebSession http, String issSubId, String wd, String chatId)
@@ -301,6 +332,7 @@ public class RunManager
     attachSession(run, http);
     runs.put(runId, run);
     SessionTracker.pinUser(issSubId);
+    run.pinned = true;
     if (run.log != null) run.log.append(Map.of("type", "run_created", "chatSessionId", chatId, "workingDir", String.valueOf(wd)), true);
     return run;
   }
@@ -453,27 +485,42 @@ public class RunManager
       return false;
     }
     if (!run.chatSessionId.equals(http.getAttribute("currentChatSessionId"))) AgentWorker.switchSession(http, run.chatSessionId);
-    try { run.log = RunEventLog.open(run.issSubId, run.runId); } catch (Exception e) { run.log = null; }
-    attachSession(run, http);
-    run.stopReason = null;
-    SessionTracker.pinUser(run.issSubId);
-    setState(run, AgentRun.WORKING, null);
+    synchronized (starting.computeIfAbsent(issSubId, k -> new Object()))
+    {
+      if (!AgentRun.PARKED.equals(run.state)) return true;
+      if (activeRunFor(issSubId, run.workingDir, run.chatSessionId) != null)
+      {
+        AetherWebSocket.notify(http.getId(), "The AI is working on another message in this chat. Resume when that is done.");
+        return true;
+      }
+      try { run.log = RunEventLog.open(run.issSubId, run.runId); } catch (Exception e) { run.log = null; }
+      attachSession(run, http);
+      run.stopReason = null;
+      SessionTracker.pinUser(run.issSubId);
+      run.pinned = true;
+      setState(run, AgentRun.WORKING, null);
+    }
     String msg = "▶️ Resume: the server restarted while you were working on this task. Re-check the todo list and the files to find the current state, then continue with the remaining work.";
     emit(run.runId, userMessage(msg, null, false), true);
     final WebSession rs = run.session.asHttpSession();
     AI_EXECUTOR.submit(() ->
     {
       try { AgentWorker.process(rs, run.agentId, run.model, run.thinkingMode, null, msg, null, null); }
-      catch (Exception e) { emit(run.runId, Map.of("type", "chat_error", "error", "Error: " + e.getMessage()), true); }
+      catch (Throwable e) { emit(run.runId, Map.of("type", "chat_error", "error", "Error: " + e.getMessage()), true); }
     });
     return true;
   }
 
-  public static void dismiss(AgentRun run)
+  public static void dismiss(AgentRun run, WebSession http)
   {
     if (run == null) return;
     if (run.isActive()) cancel(run);
-    else if (AgentRun.PARKED.equals(run.state)) setState(run, AgentRun.CANCELLED, "dismissed");
+    else if (AgentRun.PARKED.equals(run.state))
+    {
+      setState(run, AgentRun.CANCELLED, "dismissed");
+      // Interrupted by a restart: what it had changed until then gets its line in the chat now, with the way back
+      if (run.session == null && http != null) AI_EXECUTOR.submit(() -> RunUndo.finishInterrupted(run, http));
+    }
   }
 
   // ===== decisions (plan gate, budget, human gate, pause) =====
@@ -483,7 +530,7 @@ public class RunManager
   {
     String requestId = UUID.randomUUID().toString();
     request.put("requestId", requestId);
-    // Holds the answer when it comes before this thread gets to wait for it (see AgentWorker.permissionQueues)
+    // Holds the answer when it comes before this thread gets to wait for it (see AgentWorker.OpenQuestion)
     BlockingQueue<Map<String, Object>> q = new ArrayBlockingQueue<>(1);
     decisionQueues.put(run.runId + "|" + requestId, q);
     emit(run.runId, request, true);
@@ -578,7 +625,8 @@ public class RunManager
     evt.put("type", "approval_resolved");
     evt.put("stopped", true);
     if (open.get("requestId") != null) evt.put("requestId", open.get("requestId"));
-    else evt.put("kind", "permission_request".equals(open.get("type")) ? "permission" : "question");
+    if ("permission_request".equals(open.get("type"))) evt.put("kind", "permission");
+    else if ("user_question".equals(open.get("type"))) evt.put("kind", "question");
     emit(run.runId, evt, true);
   }
 
@@ -599,7 +647,10 @@ public class RunManager
       final AgentRun ended = run;
       AI_EXECUTOR.submit(() -> RunUndo.finish(ended));
       // Late background work (chat title, personality) still needs the user's providers for a moment
-      housekeeping.schedule(() -> SessionTracker.unpinUser(run.issSubId), 2, TimeUnit.MINUTES);
+      // A run that only waited since the restart held nothing: letting go for it would take the storages from the user
+      if (run.pinned) housekeeping.schedule(() -> SessionTracker.unpinUser(run.issSubId), 2, TimeUnit.MINUTES);
+      run.pinned = false;
+      AgentWorker.forget(run.runId);
       persistIndex(run.issSubId);
     }
     if (!state.equals(previous)) persistRegistry();
@@ -846,6 +897,11 @@ public class RunManager
 
   private static void persistIndex(String issSubId)
   {
+    synchronized (INDEX_LOCK) { writeIndex(issSubId); }
+  }
+
+  private static void writeIndex(String issSubId)
+  {
     List<Map<String, Object>> merged = listFor(issSubId);
     userIndexCache.put(issSubId, new CopyOnWriteArrayList<>(merged));
     try
@@ -873,6 +929,7 @@ public class RunManager
       if (!r.isTerminal() || now - r.updated < EVICT_AFTER_MS) continue;
       if (r.log != null) r.log.close();
       runs.remove(r.runId);
+      AgentWorker.forget(r.runId);
     }
     File[] kept = VibedCrypto.dataDir().listFiles((d, n) -> n.endsWith(RunUndo.SUFFIX));
     if (kept != null) for (File f : kept) if (now - f.lastModified() > LOG_RETENTION_MS) f.delete();

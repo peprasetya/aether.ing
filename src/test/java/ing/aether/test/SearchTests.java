@@ -91,6 +91,7 @@ public class SearchTests
       Path links = StorageTests.linked();
       StorageTests.deleteLinks(new SshFileProvider("u", "SSH links", "SSH links", "127.0.0.1", port, System.getProperty("user.name"), new String(Files.readAllBytes(work.resolve("user"))), new String(Files.readAllBytes(work.resolve("user.pub"))), links.toString()), links);
       deadLine(port, work);
+      manyAndSilent(port, work);
     }
     finally
     {
@@ -164,6 +165,80 @@ public class SearchTests
       check(far.getVersion("box/large.txt") != null, "a new connection");
     }
     finally { alive.setInt(null, usual); }
+  }
+
+  private static SshFileProvider ssh(int port, Path work, Path root) throws Exception
+  {
+    return new SshFileProvider("u", "SSH more", "SSH more", "127.0.0.1", port, System.getProperty("user.name"), new String(Files.readAllBytes(work.resolve("user"))), new String(Files.readAllBytes(work.resolve("user.pub"))), root.toString());
+  }
+
+  private static Object field(String name, Object value) throws Exception
+  {
+    java.lang.reflect.Field f = SshFileProvider.class.getDeclaredField(name);
+    f.setAccessible(true);
+    Object before = f.get(null);
+    if (value != null) f.set(null, value);
+    return before;
+  }
+
+  // A server is asked by many at once, by nobody for a while, and may stop answering without its line being dead
+  private static void manyAndSilent(int port, Path work) throws Exception
+  {
+    Path root = project();
+    // To the SFTP client these are patterns: the wrong file was read, written and deleted
+    String[] names = { "a?.txt", "ab.txt", "*", "back\\slash.txt", "[x].txt", "x.txt" };
+    SshFileProvider p = ssh(port, work, root);
+    for (String name : names) TextFile.write(p, "box/" + name, "in " + name, TextFile.UTF8);
+    for (String name : names) same(new String(Files.readAllBytes(root.resolve("box").resolve(name))), "in " + name, "written");
+    for (String name : names) same(TextFile.read(p, "box/" + name).text, "in " + name, "read");
+    p.delete("box/a?.txt", false);
+    p.delete("box/*", false);
+    check(Files.exists(root.resolve("box/ab.txt")) && Files.exists(root.resolve("box/x.txt")) && !Files.exists(root.resolve("box/a?.txt")) && !Files.exists(root.resolve("box/*")), "exactly these are deleted");
+
+    // More at once than a server lets through one connection
+    java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(40);
+    List<java.util.concurrent.Future<Object>> all = new java.util.ArrayList<>();
+    for (int i = 0; i < 80; i++)
+    {
+      int n = i;
+      all.add(pool.submit(() ->
+      {
+        TextFile.write(p, "box/many" + n, "number " + n, TextFile.UTF8);
+        try (java.io.InputStream in = p.getInputStream("box/many" + n)) { return new String(in.readAllBytes()); }
+      }));
+    }
+    for (int i = 0; i < all.size(); i++) same(all.get(i).get(60, TimeUnit.SECONDS), "number " + i, "one of many at once");
+    pool.shutdown();
+
+    java.util.Collection<?> open = (java.util.Collection<?>) field("OPEN", null);
+    long idle = (Long) field("idleMillis", 100L), silent = (Long) field("silentMillis", 1500L);
+    try (Relay relay = new Relay(port))
+    {
+      for (int i = 0; i < 100 && !open.isEmpty(); i++) Thread.sleep(200);
+      check(open.isEmpty(), "connections nobody uses are closed: " + open.size());
+      same(TextFile.read(p, "box/ab.txt").text, "in ab.txt", "and opened again");
+      field("idleMillis", idle);
+      SshFileProvider far = ssh(relay.entry.getLocalPort(), work, root);
+      check(far.getVersion("box/ab.txt") != null, "the line works");
+      relay.silent = true;
+      check(endsAsError(() -> TextFile.write(far, "box/ab.txt", "lost", TextFile.UTF8)), "a write that gets no answer ends");
+      relay.silent = false;
+      check(far.getVersion("box/ab.txt") != null, "and the next call works");
+      far.close();
+    }
+    finally
+    {
+      field("idleMillis", idle);
+      field("silentMillis", silent);
+    }
+    // Disk full or no permission: an error, and the file can be written again afterwards
+    java.io.File locked = root.resolve("box/x.txt").toFile();
+    locked.setReadOnly();
+    for (int i = 0; i < 12; i++) check(endsAsError(() -> TextFile.write(p, "box/x.txt", "no", TextFile.UTF8)), "a write that is refused is an error");
+    locked.setWritable(true);
+    TextFile.write(p, "box/x.txt", "again", TextFile.UTF8);
+    same(new String(Files.readAllBytes(locked.toPath())), "again", "nothing is left locked by them");
+    p.close();
   }
 
   private static boolean endsAsError(java.util.concurrent.Callable<?> work) throws Exception

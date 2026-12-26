@@ -22,7 +22,8 @@ import ing.aether.tools.VibedCrypto;
 public class RunEventLog
 {
   private static final byte[] MAGIC = "AETHLOG1".getBytes(StandardCharsets.US_ASCII);
-  private static final int MAX_RECORD = 2 * 1024 * 1024;
+  // Written up to this size. A larger one is read as the end of the file, so what does not fit goes in as a note
+  private static final int MAX_RECORD = 64 * 1024 * 1024;
   // Events kept in memory for replay; older ones are read back from disk
   private static final int RING_SIZE = 4000;
   private static final JSON json = new JSON();
@@ -137,7 +138,9 @@ public class RunEventLog
     {
       if (channel != null)
       {
-        byte[] sealed = VibedCrypto.seal(key, aad(seq), text.getBytes(StandardCharsets.UTF_8));
+        byte[] plain = text.getBytes(StandardCharsets.UTF_8);
+        if (plain.length > MAX_RECORD - 1024) plain = json.toJSON(Map.of("type", "too_large", "of", String.valueOf(evt.get("type")), "seq", seq, "runId", runId, "ts", evt.get("ts"))).getBytes(StandardCharsets.UTF_8);
+        byte[] sealed = VibedCrypto.seal(key, aad(seq), plain);
         ByteBuffer buf = ByteBuffer.allocate(4 + sealed.length);
         buf.putInt(sealed.length).put(sealed).flip();
         while (buf.hasRemaining()) channel.write(buf);

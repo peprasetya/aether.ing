@@ -71,7 +71,7 @@ public class FileOpBean extends BeanObject
   // The changed folders as a JavaScript array literal
   public String getFoldersJson()
   {
-    return new JSON().toJSON(folders.toArray());
+    return ing.aether.web.AjaxText.script(folders.toArray());
   }
 
   @Override
@@ -167,11 +167,20 @@ public class FileOpBean extends BeanObject
   }
 
   // Most storages replace whatever has the new name without a word, and Drive would hold two files of one name.
-  // Only a change of capitals may meet the item itself
+  // Only a change of capitals may meet the item itself: a storage that does not tell them apart says it is there.
+  // Whether it is another one shows in the folder, where both would be listed
   public static void refuseOverwrite(FileProvider provider, String from, String to) throws Exception
   {
-    if (from.equalsIgnoreCase(to)) return;
-    if (provider.exists(to)) throw new Exception("there is already a \"" + to.substring(to.lastIndexOf('/') + 1) + "\" in that folder");
+    if (from.equals(to)) return;
+    boolean taken = provider.exists(to);
+    if (taken && from.equalsIgnoreCase(to))
+    {
+      int slash = to.lastIndexOf('/');
+      String folder = slash < 0 ? "" : to.substring(0, slash), name = to.substring(slash + 1), own = from.substring(from.lastIndexOf('/') + 1);
+      taken = false;
+      if (!name.equals(own)) for (ing.aether.data.FileItem item : provider.listFiles(folder)) if (name.equals(item.getName())) taken = true;
+    }
+    if (taken) throw new Exception("there is already a \"" + to.substring(to.lastIndexOf('/') + 1) + "\" in that folder");
   }
 
   // The folder an AI run is working in must not go away from under it

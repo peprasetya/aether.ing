@@ -980,6 +980,15 @@ body.logged-out .splitter { display: none; }
   color: white;
 }
 
+/* A question that has just appeared: its buttons do nothing yet (holdButtons) */
+.patch-actions .p-btn:disabled,
+.question-actions .p-btn:disabled,
+.edit-review-bar .p-btn:disabled,
+#permission-modal button:disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
 .image-mode-btn.active {
   background: var(--accent);
   color: white;
@@ -2859,6 +2868,21 @@ dialog.quick-open {
   font-size: 0.85rem;
   color: var(--text-secondary);
   word-break: break-word;
+}
+
+.md-foreign {
+  margin: 4px 0;
+  padding: 8px 10px;
+  max-width: 100%;
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+  background: none;
+  font: inherit;
+  font-size: 0.85rem;
+  text-align: left;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  cursor: pointer;
 }
 
 /* --- Add media dialog --- */

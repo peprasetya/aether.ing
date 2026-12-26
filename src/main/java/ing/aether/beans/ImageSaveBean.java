@@ -15,6 +15,21 @@ public class ImageSaveBean extends BeanObject
 {
   public static final String COMMAND = "imagesave";
 
+  private String mark = null;
+  private boolean changed = false;
+
+  // Length and hash of the layer file the page goes by, empty for none
+  public void setMark(String mark)
+  {
+    this.mark = mark;
+  }
+
+  // Not saved, because the layer file is another one by now
+  public boolean isChanged()
+  {
+    return changed;
+  }
+
   @Override
   protected void processData()
   {
@@ -52,6 +67,18 @@ public class ImageSaveBean extends BeanObject
     try
     {
       // Layers uploaded from the device go into "<image>.layers/", created on first use
+      if (sidecar && mark != null)
+      {
+        String now = "";
+        if (provider.exists(subPath)) try (java.io.InputStream in = provider.getInputStream(subPath)) { now = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8); }
+        // As the page has read it: XML makes one line end of every kind
+        now = now.replace("\r\n", "\n").replace('\r', '\n');
+        if (!mark.equals(now.trim().isEmpty() ? "" : SaveBean.mark(now)) && !new String(data, java.nio.charset.StandardCharsets.UTF_8).equals(now))
+        {
+          changed = true;
+          return;
+        }
+      }
       String parent = ImageWorker.dirOf(subPath);
       if (!parent.isEmpty() && !provider.exists(parent)) provider.mkdir(parent);
       try (OutputStream os = provider.getOutputStream(subPath))

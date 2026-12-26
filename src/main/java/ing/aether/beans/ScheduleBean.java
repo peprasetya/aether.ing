@@ -79,15 +79,15 @@ public class ScheduleBean extends BeanObject
       if ("add".equals(action)) add(user);
       else if ("remove".equals(action))
       {
-        List<Map<String, Object>> all = UserSettings.getSchedules(user);
-        if (all.removeIf(s -> String.valueOf(s.get("id")).equals(id))) UserSettings.saveSchedules(user, all);
+        UserSettings.changeSchedules(user, all -> all.removeIf(s -> String.valueOf(s.get("id")).equals(id)));
         message = "Schedule removed";
       }
       else if ("toggle".equals(action))
       {
-        List<Map<String, Object>> all = UserSettings.getSchedules(user);
-        for (Map<String, Object> s : all) if (String.valueOf(s.get("id")).equals(id)) s.put("enabled", Boolean.FALSE.equals(s.get("enabled")));
-        UserSettings.saveSchedules(user, all);
+        UserSettings.changeSchedules(user, all ->
+        {
+          for (Map<String, Object> s : all) if (String.valueOf(s.get("id")).equals(id)) s.put("enabled", Boolean.FALSE.equals(s.get("enabled")));
+        });
       }
       else if ("run".equals(action))
       {
@@ -114,8 +114,7 @@ public class ScheduleBean extends BeanObject
     if (time == null || !time.matches("([01]\\d|2[0-3]):[0-5]\\d")) throw new Exception("the time is not one");
     if (ing.aether.tools.ai.AgentWorker.findAgent(agent) == null) throw new Exception("there is no such agent");
     if (!models.contains(model)) throw new Exception("there is no such model");
-    List<Map<String, Object>> all = UserSettings.getSchedules(user);
-    if (all.size() >= MAX_SCHEDULES) throw new Exception("there can be " + MAX_SCHEDULES + " schedules at most");
+    if (UserSettings.getSchedules(user).size() >= MAX_SCHEDULES) throw new Exception("there can be " + MAX_SCHEDULES + " schedules at most");
     Map<String, Object> s = new HashMap<>();
     s.put("id", UUID.randomUUID().toString());
     s.put("name", name.trim());
@@ -131,8 +130,7 @@ public class ScheduleBean extends BeanObject
     s.put("enabled", Boolean.TRUE);
     s.put("server", Scheduler.serverId());
     Scheduler.next(s, System.currentTimeMillis()); // says when the days make no sense
-    all.add(s);
-    UserSettings.saveSchedules(user, all);
+    UserSettings.changeSchedules(user, all -> all.add(s));
     message = "Schedule added";
     name = null;
     prompt = null;

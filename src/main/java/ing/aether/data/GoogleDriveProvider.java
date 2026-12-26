@@ -17,6 +17,7 @@ public class GoogleDriveProvider implements FileProvider
   private static final String ROOT_SHARED_DRIVES = "shared-drives";
   private static final String ROOT_SHARED_WITH_ME = "shared-with-me";
   private static final String ROOT_COMPUTERS = "computers";
+  private static final String SHARED_WITH_ME = "sharedWithMe = true and trashed = false";
   
   private final String providerId;
   private final String providerKey;
@@ -30,6 +31,8 @@ public class GoogleDriveProvider implements FileProvider
   private static final int MAX_LISTED = 50000;
   private final Map<String, String> listedIn = new ConcurrentHashMap<>();
   private final Map<String, Map<String, Object>> metadataCache = new ConcurrentHashMap<>();
+  // Paths under which a folder has more than one file: Drive allows that. The first one is meant when such a file is read
+  private final Set<String> ambiguous = ConcurrentHashMap.newKeySet();
   private volatile String myDriveRootId;
   private final Map<String, String> sharedDriveIds = new ConcurrentHashMap<>();
 
@@ -40,6 +43,64 @@ public class GoogleDriveProvider implements FileProvider
     this.drive = drive;
     this.displayName = displayName;
     initializeRootIds();
+  }
+
+  private void forget()
+  {
+    idCache.clear();
+    pathCache.clear();
+    ambiguous.clear();
+  }
+
+  // All the files a question finds: Drive answers with a thousand at a time. Null when the first call failed (notThere,
+  // getProblem); one that fails later is an error, never a shorter list
+  private static final int MAX_PAGES = 100;
+
+  private List<Map<String, Object>> listAll(String query) throws Exception
+  {
+    List<Map<String, Object>> all = new ArrayList<>();
+    String page = null;
+    for (int i = 0; i < MAX_PAGES; i++)
+    {
+      String answer = drive.list(query, page);
+      if (answer == null && page == null) return null;
+      Map<String, Object> res = parseJson(done(answer, "The folder could not be read"));
+      addMaps(all, res.get("files"));
+      page = (String) res.get("nextPageToken");
+      if (page == null) return all;
+    }
+    System.out.println("WARN: a Drive folder has more than " + all.size() + " files; the rest is not shown");
+    return all;
+  }
+
+  private List<Map<String, Object>> sharedDrives() throws Exception
+  {
+    List<Map<String, Object>> all = new ArrayList<>();
+    String page = null;
+    do
+    {
+      Map<String, Object> res = parseJson(drive.listDrives(page));
+      addMaps(all, res.get("drives"));
+      page = (String) res.get("nextPageToken");
+    } while (page != null);
+    return all;
+  }
+
+  @SuppressWarnings("unchecked")
+  private static void addMaps(List<Map<String, Object>> all, Object list)
+  {
+    if (list instanceof Object[]) for (Object o : (Object[]) list) if (o instanceof Map) all.add((Map<String, Object>) o);
+  }
+
+  // What is deleted, renamed or moved must be the file that was meant
+  private String only(String path) throws Exception
+  {
+    // Remembered may be a file that is gone, and another one has its name
+    getVersion(path);
+    String fileId = resolveFileId(path);
+    if (fileId == null) throw new java.io.FileNotFoundException("File not found: " + path);
+    if (ambiguous.contains(path)) throw new java.io.IOException("there is more than one \"" + path.substring(path.lastIndexOf('/') + 1) + "\" in that folder. Rename one of them in Google Drive first");
+    return fileId;
   }
 
   private String getMyDriveRootId()
@@ -83,12 +144,8 @@ public class GoogleDriveProvider implements FileProvider
         pathCache.put(myDriveRootId, ROOT_MYDRIVE);
       }
 
-      String drivesJson = drive.listDrives(null);
-      Map<String, Object> drivesRes = parseJson(drivesJson);
-      Object[] drives = (Object[]) drivesRes.get("drives");
-      if (drives != null) for (Object d : drives)
+      for (Map<String, Object> driveMap : sharedDrives())
       {
-        Map<String, Object> driveMap = (Map<String, Object>) d;
         String id = (String) driveMap.get("id");
         String name = (String) driveMap.get("name");
         sharedDriveIds.put(id, id);
@@ -157,15 +214,12 @@ public class GoogleDriveProvider implements FileProvider
 
     if (path.equals(ROOT_SHARED_DRIVES)) 
     {
-      String drivesJson = drive.listDrives(null);
-      Map<String, Object> res = parseJson(drivesJson);
-      Object[] drives = (Object[]) res.get("drives");
       List<FileItem> items = new ArrayList<>();
-      if (drives != null) for (Object d : drives) 
+      for (Map<String, Object> driveMap : sharedDrives())
       {
-        Map<String, Object> driveMap = (Map<String, Object>) d;
         String id = (String) driveMap.get("id");
         String name = (String) driveMap.get("name");
+        sharedDriveIds.put(id, id);
         items.add(new FileItem(name, id, ROOT_SHARED_DRIVES + "/" + id, FileItem.TYPEDIRECTORY));
       }
       return items;
@@ -175,22 +229,26 @@ public class GoogleDriveProvider implements FileProvider
     String folderId = resolveFileId(path);
     if (folderId == null && !path.equals(ROOT_MYDRIVE) && !path.equals(ROOT_SHARED_WITH_ME) && !path.equals(ROOT_COMPUTERS)) throw new java.io.FileNotFoundException("Folder not found: " + path);
     if (path.equals(ROOT_MYDRIVE)) query = "'root' in parents and trashed = false";
-    else if (path.equals(ROOT_SHARED_WITH_ME)) query = "sharedWithMe = true and trashed = false";
+    else if (path.equals(ROOT_SHARED_WITH_ME)) query = SHARED_WITH_ME;
     else if (path.equals(ROOT_COMPUTERS)) query = "mimeType = 'application/vnd.google-apps.folder' and 'root' in parents and trashed = false";
     else query = "'" + folderId + "' in parents and trashed = false";
 
-    String listJson = drive.list(query, null);
-    Map<String, Object> res = parseJson(listJson);
-    Object[] files = (Object[]) res.get("files");
+    List<Map<String, Object>> files = listAll(query);
+    if (files == null) done(null, "The folder could not be read");
     List<FileItem> items = new ArrayList<>();
     if (listedIn.size() > MAX_LISTED) listedIn.clear();
-    if (files != null) for (Object f : files)
+    Set<String> names = new HashSet<>();
+    for (Map<String, Object> fileMap : files)
     {
-      Map<String, Object> fileMap = (Map<String, Object>) f;
       String name = (String) fileMap.get("name");
       String id = (String) fileMap.get("id");
       String fullPath = path + "/" + name;
-      idCache.put(fullPath, id);
+      if (names.add(name))
+      {
+        idCache.put(fullPath, id);
+        ambiguous.remove(fullPath);
+      }
+      else ambiguous.add(fullPath);
       pathCache.put(id, fullPath);
       listedIn.put(id, path);
       metadataCache.put(id, fileMap);
@@ -265,8 +323,7 @@ public class GoogleDriveProvider implements FileProvider
       }
       // The remembered id is that of a file deleted meanwhile: another one may have taken its place
       tried = fileId;
-      idCache.clear();
-      pathCache.clear();
+      forget();
     }
   }
 
@@ -286,9 +343,10 @@ public class GoogleDriveProvider implements FileProvider
     String name = path.substring(lastSlash + 1);
     String parentPath = lastSlash <= 0 ? "" : path.substring(0, lastSlash);
     String parentId = assertIsFolder(parentPath);
+    // Without a folder Drive would put it into the topmost one
+    if (parentId == null) throw new java.io.FileNotFoundException("The folder could not be read: " + parentPath);
     done(drive.createFile(name, "text/plain", parentId), "The file could not be created");
-    idCache.clear();
-    pathCache.clear();
+    forget();
   }
 
   @Override
@@ -300,8 +358,7 @@ public class GoogleDriveProvider implements FileProvider
     String parentId = assertIsFolder(parentPath);
     if (parentId == null) throw new java.io.FileNotFoundException("The folder could not be read: " + parentPath);
     done(drive.mkdir(name, parentId), "The folder could not be created");
-    idCache.clear();
-    pathCache.clear();
+    forget();
   }
 
   // New images, videos and sounds get their real type: labelled text/plain, Drive shows a PNG as a broken text file
@@ -339,6 +396,8 @@ public class GoogleDriveProvider implements FileProvider
         super.close();
         try
         {
+          // Also finds out when the remembered file lies in the trash meanwhile: what goes there is lost
+          getVersion(path);
           String resolved = resolveFileId(path);
           String mimeType = "text/plain";
 
@@ -351,19 +410,17 @@ public class GoogleDriveProvider implements FileProvider
             // Without a folder Drive would put it into the topmost one
             if (parentId == null) throw new java.io.FileNotFoundException("The folder could not be read: " + parentPath);
             done(drive.createFileWithContent(name, mimeForNewFile(name), parentId, this.toByteArray()), "The file could not be stored");
-            idCache.clear();
-            pathCache.clear();
+            forget();
           } 
           else 
           {
-            try 
-            {
-              String metaJson = drive.getMetadata(resolved);
-              Map<String, Object> meta = parseJson(metaJson);
-              mimeType = (String)meta.get("mimeType");
-            } 
-            catch (Exception e) {}
+            Map<String, Object> meta = metadataCache.get(resolved);
+            if (meta == null) meta = parseJson(done(drive.getMetadata(resolved), "The file could not be looked up"));
+            if (Boolean.TRUE.equals(meta.get("trashed"))) throw new java.io.FileNotFoundException("The file is in Drive's trash");
+            if (meta.get("mimeType") != null) mimeType = (String) meta.get("mimeType");
             done(drive.upload(resolved, this.toByteArray(), mimeType), "The file could not be stored");
+            // Its size and time are others now
+            metadataCache.remove(resolved);
           }
         } 
         catch (java.io.IOException e)
@@ -381,32 +438,27 @@ public class GoogleDriveProvider implements FileProvider
   @Override
   public void delete(String path, boolean recursive) throws Exception
   {
-    String fileId = resolveFileId(path);
-    if (fileId == null) throw new java.io.FileNotFoundException("File not found: " + path);
+    String fileId = only(path);
     // Drive takes a folder with all that is in it
     if (!recursive && isDirectory(path) && !listFiles(path).isEmpty()) throw new java.io.IOException("The folder is not empty: " + path);
     done(drive.trash(fileId), "The file could not be moved to Drive's trash");
-    idCache.clear();
-    pathCache.clear();
+    forget();
     metadataCache.clear();
   }
 
   @Override
   public void rename(String path, String newName) throws Exception
   {
-    String fileId = resolveFileId(path);
-    if (fileId == null) throw new java.io.FileNotFoundException("File not found: " + path);
+    String fileId = only(path);
     done(drive.rename(fileId, newName), "The file could not be renamed");
-    idCache.clear();
-    pathCache.clear();
+    forget();
     metadataCache.clear();
   }
 
   @Override
   public void move(String src, String dest) throws Exception
   {
-    String fileId = resolveFileId(src);
-    if (fileId == null) throw new java.io.FileNotFoundException("File not found: " + src);
+    String fileId = only(src);
     // A destination with no '/' means the Drive root — resolveFileId("") is the root, not a not-found case
     String oldParentPath = src.lastIndexOf('/') == -1 ? "" : src.substring(0, src.lastIndexOf('/'));
     String newParentPath = dest.lastIndexOf('/') == -1 ? "" : dest.substring(0, dest.lastIndexOf('/'));
@@ -417,8 +469,7 @@ public class GoogleDriveProvider implements FileProvider
     if (!oldParentId.equals(newParentId)) done(drive.move(fileId, oldParentId, newParentId), "The file could not be moved");
     String newName = dest.substring(dest.lastIndexOf('/') + 1);
     if (!newName.equals(src.substring(src.lastIndexOf('/') + 1))) done(drive.rename(fileId, newName), "The file could not be renamed");
-    idCache.clear();
-    pathCache.clear();
+    forget();
     metadataCache.clear();
   }
 
@@ -433,8 +484,7 @@ public class GoogleDriveProvider implements FileProvider
     String parentId = resolveFileId(parentPath);
     if (parentId == null) throw new java.io.FileNotFoundException("Destination folder not found: " + parentPath);
     done(drive.copy(fileId, newName, parentId), "The file could not be copied");
-    idCache.clear();
-    pathCache.clear();
+    forget();
     metadataCache.clear();
   }
 
@@ -690,6 +740,8 @@ public class GoogleDriveProvider implements FileProvider
         if (known != null && known.lastIndexOf('/') > 0) parentPaths.add(known.substring(0, known.lastIndexOf('/')));
         String listed = c.get("fileId") == null ? null : listedIn.get(String.valueOf(c.get("fileId")));
         if (listed != null) parentPaths.add(listed);
+        // What was remembered of it is old
+        if (c.get("fileId") != null) metadataCache.remove(String.valueOf(c.get("fileId")));
         Map<String, Object> file = (Map<String, Object>) c.get("file");
         Object[] parents = file == null ? null : (Object[]) file.get("parents");
         if (parents != null) for (Object p : parents) parentIds.add(String.valueOf(p));
@@ -731,6 +783,7 @@ public class GoogleDriveProvider implements FileProvider
   @SuppressWarnings("unchecked")
   private String assertIsFolder(String path) throws Exception
   {
+    if (ROOT_SHARED_WITH_ME.equals(path) || ROOT_SHARED_DRIVES.equals(path)) throw new java.io.IOException("Nothing can be stored in this list itself. Choose a folder in it");
     if (path.isEmpty() || isVirtualRoot(path)) return "root";
 
     String id = resolveFileId(path);
@@ -744,16 +797,14 @@ public class GoogleDriveProvider implements FileProvider
       String mimeType = (String) meta.get("mimeType");
       if (!"application/vnd.google-apps.folder".equals(mimeType))
       {
-        idCache.clear();
-        pathCache.clear();
+        forget();
         return null;
       }
     }
     catch (Exception e)
     {
       System.out.println("WARN: GoogleDriveProvider could not verify [" + path + "] as folder: " + e.getMessage());
-      idCache.clear();
-      pathCache.clear();
+      forget();
       return null;
     }
 
@@ -791,27 +842,29 @@ public class GoogleDriveProvider implements FileProvider
     // Only a first segment can be an id or a virtual root (shared drives list theirs one level down). Below a folder
     // the same text is a name: a sub folder called "character-illustrations", "files" or "root" must be found by it
     boolean idLike = segment.length() > 20 && segment.matches("^[a-zA-Z0-9_-]+$");
-    if (idLike && (parentPath.isEmpty() || ROOT_SHARED_DRIVES.equals(parentPath))) return segment;
+    if (idLike && parentPath.isEmpty()) return segment;
+    // The ids of shared drives, and that of the own one, are shorter
+    if (ROOT_SHARED_DRIVES.equals(parentPath) || parentPath.isEmpty() && (sharedDriveIds.containsKey(segment) || segment.equals(myDriveRootId))) return segment;
     if (parentPath.isEmpty() && isVirtualRoot(segment)) return "root";
     if (parentPath.isEmpty() && ("read".equals(segment) || "files".equals(segment))) return null;
 
     String parentId = resolveFileId(parentPath);
     if (parentId == null) return idLike ? segment : null;
 
-    String listQuery = parentId.equals("root")
+    // What others share lies in no folder of one's own: looked up there, the own file of that name would be found
+    String listQuery = ROOT_SHARED_WITH_ME.equals(parentPath) ? SHARED_WITH_ME
+        : parentId.equals("root")
         ? "'root' in parents and trashed = false"
         : "'" + parentId + "' in parents and trashed = false";
 
-    String listJson = drive.list(listQuery, null);
+    List<Map<String, Object>> files = listAll(listQuery);
     // Nothing lies in a folder that is gone
-    if (listJson == null && notThere()) return idLike ? segment : null;
-    Map<String, Object> res = parseJson(done(listJson, "The folder could not be read"));
-    Object[] files = (Object[]) res.get("files");
-    if (files == null) files = new Object[0];
+    if (files == null && notThere()) return idLike ? segment : null;
+    if (files == null) done(null, "The folder could not be read");
 
-    for (int i = 0; i < files.length; i++)
+    Set<String> names = new HashSet<>();
+    for (Map<String, Object> f : files)
     {
-      Map<String, Object> f = (Map<String, Object>) files[i];
       String fileId = (String) f.get("id");
       String fileName = (String) f.get("name");
       String mimeType = (String) f.get("mimeType");
@@ -824,6 +877,12 @@ public class GoogleDriveProvider implements FileProvider
       }
       String fullPath = currentPrefix.isEmpty() ? fileName : currentPrefix + "/" + fileName;
       
+      if (!names.add(fileName))
+      {
+        ambiguous.add(fullPath);
+        continue;
+      }
+      ambiguous.remove(fullPath);
       if ("application/vnd.google-apps.folder".equals(mimeType) || !idCache.containsKey(fullPath))
       {
         idCache.put(fullPath, fileId);

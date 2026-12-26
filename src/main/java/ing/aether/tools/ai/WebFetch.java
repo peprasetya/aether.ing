@@ -2,7 +2,6 @@ package ing.aether.tools.ai;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.net.HttpURLConnection;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.Proxy;
@@ -37,7 +36,6 @@ public class WebFetch
   // Each starts a new line
   private static final Set<String> BLOCKS = Set.of("p", "div", "section", "article", "header", "footer", "main", "aside", "table", "tr", "ul", "ol", "dl", "dt", "dd", "pre", "blockquote", "form", "figure", "figcaption", "hr", "address", "details", "summary");
   private static final Pattern HREF = Pattern.compile("\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))", Pattern.CASE_INSENSITIVE);
-  private static final Pattern TITLE = Pattern.compile("<title\\b[^>]*>([^<]{0,500})</title", Pattern.CASE_INSENSITIVE);
   private static final Pattern CHARSET = Pattern.compile("charset\\s*=\\s*[\"']?([A-Za-z0-9_.:-]+)", Pattern.CASE_INSENSITIVE);
   private static final Pattern ENTITY = Pattern.compile("&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z]{2,8});");
   private static final Map<String, String> ENTITIES = new HashMap<>();
@@ -55,63 +53,194 @@ public class WebFetch
 
     for (int hop = 0; hop <= MAX_REDIRECTS; hop++)
     {
-      checkReachable(uri);
-      HttpURLConnection conn = (HttpURLConnection) uri.toURL().openConnection(Proxy.NO_PROXY);
-      try
+      InetAddress[] addresses = checkReachable(uri);
+      try (Answer answer = open(uri, addresses, deadline))
       {
-        conn.setInstanceFollowRedirects(false);
-        conn.setConnectTimeout(CONNECT_MILLIS);
-        conn.setReadTimeout(READ_MILLIS);
-        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (compatible; webFetch/1.0)");
-        conn.setRequestProperty("Accept", "text/html,text/plain,application/json;q=0.9,*/*;q=0.5");
-        int status = conn.getResponseCode();
+        int status = answer.status;
         if (status >= 300 && status < 400 && status != 304)
         {
-          String location = conn.getHeaderField("Location");
+          String location = answer.headers.get("location");
           if (location == null || location.isEmpty()) throw new Exception("The page answered " + status + " without saying where it moved to.");
           uri = parse(location.trim(), uri);
           continue;
         }
         if (status >= 400) throw new Exception("The page answered HTTP " + status + " (" + uri + ").");
 
-        String type = conn.getContentType() != null ? conn.getContentType() : "";
+        String type = answer.headers.getOrDefault("content-type", "");
         String kind = type.split(";")[0].trim().toLowerCase(Locale.ROOT);
         boolean html = kind.equals("text/html") || kind.equals("application/xhtml+xml");
         boolean text = html || kind.isEmpty() || kind.startsWith("text/") || kind.endsWith("json") || kind.endsWith("xml") || kind.equals("application/javascript") || kind.endsWith("yaml");
-        if (!text)
-        {
-          long length = conn.getContentLengthLong();
-          throw new Exception("Not a page of text: " + uri + " is " + kind + (length >= 0 ? ", " + length + " bytes" : "") + ". webFetch reads text only.");
-        }
+        if (!text) throw new Exception("Not a page of text: " + uri + " is " + kind + (answer.length >= 0 ? ", " + answer.length + " bytes" : "") + ". webFetch reads text only.");
 
-        boolean cut = false;
-        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        try (InputStream in = conn.getInputStream())
-        {
-          byte[] buffer = new byte[16384];
-          int n;
-          while ((n = in.read(buffer, 0, Math.min(buffer.length, MAX_BYTES - bytes.size() + 1))) > 0)
-          {
-            bytes.write(buffer, 0, n);
-            if (bytes.size() > MAX_BYTES)
-            {
-              cut = true;
-              break;
-            }
-            if (System.currentTimeMillis() > deadline) throw new Exception("The page took longer than " + (TOTAL_MILLIS / 1000) + " seconds to arrive (" + uri + ").");
-          }
-        }
-        byte[] raw = bytes.toByteArray();
+        byte[] raw = answer.body(MAX_BYTES + 1);
+        boolean cut = raw.length > MAX_BYTES;
         String body = new String(raw, charsetOf(type, raw));
         String content = html || (kind.isEmpty() && looksLikeHtml(body)) ? htmlToText(body, uri) : body.replace("\r\n", "\n").trim();
         return present(uri, kind, content, offset != null && offset > 0 ? offset : 0, cut);
       }
-      finally
-      {
-        conn.disconnect();
-      }
     }
     throw new Exception("The page moved more than " + MAX_REDIRECTS + " times; given up.");
+  }
+
+  /** What a server sent back. Read here and not by HttpURLConnection, which would look the name up once more by itself. */
+  private static class Answer implements AutoCloseable
+  {
+    private static final int MAX_HEAD = 64 * 1024;
+    final java.net.Socket socket;
+    final URI uri;
+    final long deadline;
+    final Map<String, String> headers = new HashMap<>();
+    InputStream in;
+    int status;
+    long length = -1;
+
+    Answer(java.net.Socket socket, URI uri, long deadline)
+    {
+      this.socket = socket;
+      this.uri = uri;
+      this.deadline = deadline;
+    }
+
+    // Each wait ends with the time that is left for all of it: a server that sends a byte now and then holds nobody
+    private int read(byte[] buffer, int most) throws Exception
+    {
+      long left = deadline - System.currentTimeMillis();
+      if (left <= 0) throw late();
+      socket.setSoTimeout((int) Math.min(left, READ_MILLIS));
+      try { return in.read(buffer, 0, Math.min(buffer.length, most)); }
+      catch (java.net.SocketTimeoutException e) { throw late(); }
+    }
+
+    private Exception late()
+    {
+      return new Exception("The page took too long to arrive (" + uri + ").");
+    }
+
+    private String line(int[] left) throws Exception
+    {
+      StringBuilder line = new StringBuilder();
+      byte[] one = new byte[1];
+      while (true)
+      {
+        if (read(one, 1) < 0 || --left[0] < 0) throw new Exception("Not a web page's answer: " + uri);
+        if (one[0] == '\n') break;
+        line.append((char) (one[0] & 0xff));
+      }
+      return line.length() > 0 && line.charAt(line.length() - 1) == '\r' ? line.substring(0, line.length() - 1) : line.toString();
+    }
+
+    void head() throws Exception
+    {
+      int[] left = { MAX_HEAD };
+      do
+      {
+        String[] first = line(left).split(" ", 3);
+        if (first.length < 2 || !first[0].startsWith("HTTP/1.") || !first[1].matches("[1-5][0-9][0-9]")) throw new Exception("Not a web page's answer: " + uri);
+        status = Integer.parseInt(first[1]);
+        headers.clear();
+        for (String line = line(left); !line.isEmpty(); line = line(left))
+        {
+          int colon = line.indexOf(':');
+          if (colon > 0) headers.putIfAbsent(line.substring(0, colon).trim().toLowerCase(Locale.ROOT), line.substring(colon + 1).trim());
+        }
+      }
+      while (status < 200);
+      String said = headers.get("content-length");
+      if (said != null && said.matches("[0-9]{1,18}")) length = Long.parseLong(said);
+    }
+
+    byte[] body(int most) throws Exception
+    {
+      ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+      boolean chunked = headers.getOrDefault("transfer-encoding", "").toLowerCase(Locale.ROOT).contains("chunked");
+      byte[] buffer = new byte[16384];
+      long left = chunked ? 0 : length < 0 ? Long.MAX_VALUE : length;
+      while (bytes.size() < most)
+      {
+        if (left == 0)
+        {
+          if (!chunked) break;
+          String size = line(new int[] { 1024 }).split(";")[0].trim();
+          // The line end behind the part before
+          if (size.isEmpty()) size = line(new int[] { 1024 }).split(";")[0].trim();
+          if (!size.matches("[0-9a-fA-F]{1,15}")) throw new Exception("Not a web page's answer: " + uri);
+          left = Long.parseLong(size, 16);
+          if (left == 0) break;
+        }
+        int n = read(buffer, (int) Math.min(left, most - bytes.size()));
+        if (n < 0) break;
+        bytes.write(buffer, 0, n);
+        left -= n;
+      }
+      return bytes.toByteArray();
+    }
+
+    @Override
+    public void close()
+    {
+      try { socket.close(); } catch (java.io.IOException e) {}
+    }
+  }
+
+  // Asks one of the addresses that were checked, and no other: a name can stand for another one a moment later
+  private static Answer open(URI uri, InetAddress[] addresses, long deadline) throws Exception
+  {
+    boolean secure = "https".equals(uri.getScheme());
+    int port = uri.getPort() > 0 ? uri.getPort() : secure ? 443 : 80;
+    java.net.Socket socket = null;
+    Exception problem = null;
+    for (InetAddress address : addresses)
+    {
+      java.net.Socket next = new java.net.Socket(Proxy.NO_PROXY);
+      try
+      {
+        next.connect(new java.net.InetSocketAddress(address, port), (int) Math.max(1, Math.min(CONNECT_MILLIS, deadline - System.currentTimeMillis())));
+        socket = next;
+        break;
+      }
+      catch (java.io.IOException e)
+      {
+        problem = e;
+        next.close();
+      }
+    }
+    if (socket == null) throw new Exception(uri.getHost() + " cannot be reached: " + (problem == null ? "no address" : problem.getMessage()));
+    Answer answer = new Answer(socket, uri, deadline);
+    try
+    {
+      socket.setSoTimeout(READ_MILLIS);
+      if (secure)
+      {
+        String host = uri.getHost().startsWith("[") ? uri.getHost().substring(1, uri.getHost().length() - 1) : uri.getHost();
+        javax.net.ssl.SSLSocket ssl = (javax.net.ssl.SSLSocket) ((javax.net.ssl.SSLSocketFactory) javax.net.ssl.SSLSocketFactory.getDefault()).createSocket(socket, host, port, true);
+        javax.net.ssl.SSLParameters rules = ssl.getSSLParameters();
+        rules.setEndpointIdentificationAlgorithm("HTTPS");
+        ssl.setSSLParameters(rules);
+        ssl.startHandshake();
+        answer.in = new java.io.BufferedInputStream(ssl.getInputStream());
+        ask(ssl, uri);
+      }
+      else
+      {
+        answer.in = new java.io.BufferedInputStream(socket.getInputStream());
+        ask(socket, uri);
+      }
+      answer.head();
+      return answer;
+    }
+    catch (Exception e)
+    {
+      answer.close();
+      throw e;
+    }
+  }
+
+  private static void ask(java.net.Socket socket, URI uri) throws Exception
+  {
+    URI plain = new URI(uri.toASCIIString());
+    String target = plain.getRawPath() + (plain.getRawQuery() != null ? "?" + plain.getRawQuery() : "");
+    socket.getOutputStream().write(("GET " + target + " HTTP/1.1\r\nHost: " + plain.getRawAuthority() + "\r\nUser-Agent: Mozilla/5.0 (compatible; webFetch/1.0)\r\nAccept: text/html,text/plain,application/json;q=0.9,*/*;q=0.5\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+    socket.getOutputStream().flush();
   }
 
   // One part of the text with what the model must know about it: where it is from, that it is material, how to read on
@@ -151,9 +280,9 @@ public class WebFetch
     return new URI(scheme + "://" + uri.getRawAuthority() + path + (uri.getRawQuery() != null ? "?" + uri.getRawQuery() : ""));
   }
 
-  // Every address the name stands for must lie outside the server's own network. The lookup is the one the
-  // connection then uses (Java keeps it for some seconds), so the name cannot point elsewhere in between
-  private static void checkReachable(URI uri) throws Exception
+  // Every address the name stands for must lie outside the server's own network. The connection is made to one of these
+  // (see open), so the name cannot point elsewhere in between
+  private static InetAddress[] checkReachable(URI uri) throws Exception
   {
     InetAddress[] found;
     try
@@ -165,6 +294,20 @@ public class WebFetch
       throw new Exception("The host " + uri.getHost() + " is not known.");
     }
     for (InetAddress a : found) if (isInternal(a)) throw new Exception("Refused: " + uri.getHost() + " is a machine of the server's own network. webFetch reads pages of the public web only.");
+    return found;
+  }
+
+  // Whether an address that somebody else gave may be sent something: https, and no machine of the server's own network
+  public static boolean isOutside(String address)
+  {
+    try
+    {
+      URI uri = parse(address, null);
+      if (!"https".equals(uri.getScheme())) return false;
+      checkReachable(uri);
+      return true;
+    }
+    catch (Exception e) { return false; }
   }
 
   // This machine, its local network, and the ranges kept for private or special use
@@ -232,10 +375,10 @@ public class WebFetch
   // behind its text so the model can follow it
   public static String htmlToText(String html, URI base)
   {
-    String lower = html.toLowerCase(Locale.ROOT);
+    String lower = lower(html);
     StringBuilder out = new StringBuilder(html.length() / 3);
-    Matcher title = TITLE.matcher(html.substring(0, Math.min(html.length(), 200000)));
-    if (title.find() && !title.group(1).trim().isEmpty()) out.append("Title: ").append(title.group(1).trim()).append("\n\n");
+    String title = title(html, lower);
+    if (!title.isEmpty()) out.append("Title: ").append(title).append("\n\n");
 
     String link = null;
     int linkStart = 0;
@@ -257,24 +400,25 @@ public class WebFetch
         i = end < 0 ? length : end + 3;
         continue;
       }
-      int close = html.indexOf('>', open);
-      if (close < 0) break;
       boolean closing = open + 1 < length && html.charAt(open + 1) == '/';
       int nameStart = open + (closing ? 2 : 1);
+      char first = nameStart < length ? html.charAt(nameStart) : ' ';
+      if (!Character.isLetterOrDigit(first) && (closing || first != '!' && first != '?'))
+      {
+        // "<" that opens no tag ("a < b"): text. Seen before the end of a tag is looked for, or a page full of them would be
+        // read to its end for each
+        out.append('<');
+        i = open + 1;
+        continue;
+      }
+      int close = html.indexOf('>', open);
+      if (close < 0) break;
       int nameEnd = nameStart;
       while (nameEnd < close && Character.isLetterOrDigit(html.charAt(nameEnd))) nameEnd++;
       String name = lower.substring(nameStart, nameEnd);
       i = close + 1;
-      if (name.isEmpty())
-      {
-        // "<" that opens no tag ("a < b"): text. A declaration (<!doctype>, <?xml?>) is dropped
-        if (open + 1 < length && html.charAt(open + 1) != '!' && html.charAt(open + 1) != '?')
-        {
-          out.append('<');
-          i = open + 1;
-        }
-        continue;
-      }
+      // A declaration (<!doctype>, <?xml?>) is dropped
+      if (name.isEmpty()) continue;
 
       if (DROPPED.contains(name))
       {
@@ -312,6 +456,24 @@ public class WebFetch
     String text = decodeEntities(out.toString());
     text = text.replace('\u00a0', ' ').replaceAll("[ \\t\\r\\f]+", " ").replaceAll(" ?\\n ?", "\n").replaceAll("(?m)^-\\n+", "- ").replaceAll("(?m)^- ?\\n", "").replaceAll("\\n{3,}", "\n\n");
     return text.trim();
+  }
+
+  // Small letters in place of the capitals, and nothing else changed: some letters are longer in the small form, and
+  // every place after them would be another one
+  private static String lower(String text)
+  {
+    char[] chars = text.toCharArray();
+    for (int i = 0; i < chars.length; i++) if (chars[i] >= 'A' && chars[i] <= 'Z') chars[i] += 32;
+    return new String(chars);
+  }
+
+  private static String title(String html, String lower)
+  {
+    int open = lower.indexOf("<title");
+    int start = open < 0 ? -1 : html.indexOf('>', open);
+    int end = start < 0 ? -1 : html.indexOf('<', start);
+    if (end < 0 || end - start > 500 || !lower.startsWith("</title", end)) return "";
+    return html.substring(start + 1, end).trim();
   }
 
   // Where a link leads, as a whole address; null for one that leads nowhere a fetch could go

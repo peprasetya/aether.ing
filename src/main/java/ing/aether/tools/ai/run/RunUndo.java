@@ -47,10 +47,21 @@ public class RunUndo
   private static final JSON json = new JSON();
   private static final Set<String> TOOLS = Set.of("writeFile", "patchFile", "createFile", "deleteFile", "mkdir", "renameFile", "moveFile", "copyFile");
 
+  // The record is read, changed and written in one step: two clicks on Undo would otherwise work on the same one
+  private static final java.util.concurrent.locks.ReentrantLock[] LOCKS = new java.util.concurrent.locks.ReentrantLock[64];
+  static { for (int i = 0; i < LOCKS.length; i++) LOCKS[i] = new java.util.concurrent.locks.ReentrantLock(); }
+
+  private static java.util.concurrent.locks.ReentrantLock lock(String runId)
+  {
+    return LOCKS[Math.floorMod(String.valueOf(runId).hashCode(), LOCKS.length)];
+  }
+
   private final String user;
   private final String runId;
   private final SecretKey key;
-  // {state: done | undone, workingDir, chat, commands, bytes, next, steps: [{kind, path, to, existed, before, after, lost}]}
+  // {state: done | undone, workingDir, chat, commands, bytes, next, steps: [{kind, path, to, existed, before, found, after, lost}]}
+  // found and after: the file's version before and after the step. Where they do not meet from one step to the next,
+  // somebody else changed the file in between
   private final Map<String, Object> data;
   private final List<Map<String, Object>> steps = new ArrayList<>();
 
@@ -125,6 +136,7 @@ public class RunUndo
   public static Map<String, Object> before(WebSession session, AgentRun run, String tool, Map<String, Object> args)
   {
     if (run == null || !VibedCrypto.isReady()) return null;
+    lock(run.runId).lock();
     try
     {
       if ("runCommand".equals(tool))
@@ -144,6 +156,7 @@ public class RunUndo
       if ("renameFile".equals(tool))
       {
         step.put("kind", "move");
+        step.put("found", provider.getVersion(map.getSuffix()));
         step.put("to", TreeWatcher.parentOf((String) step.get("path")) + "/" + String.valueOf(args.get("new_name")).trim());
       }
       else if ("moveFile".equals(tool) || "copyFile".equals(tool))
@@ -151,18 +164,26 @@ public class RunUndo
         PathMap to = new PathMap("x/" + AITools.resolveFullPath(session, String.valueOf(args.get("destination"))), session);
         step.put("kind", "moveFile".equals(tool) ? "move" : "copy");
         step.put("to", to.getLibrary() + "/" + to.getSuffix());
+        step.put("found", provider.getVersion(map.getSuffix()));
+        // Something is there already: the tool will refuse, and what is there is not the run's
+        if (to.getProvider() == null || !to.getSuffix().equalsIgnoreCase(map.getSuffix()) && to.getProvider().exists(to.getSuffix())) return null;
       }
-      else if ("mkdir".equals(tool)) step.put("kind", "mkdir");
+      else if ("mkdir".equals(tool))
+      {
+        if (provider.exists(map.getSuffix())) return null;
+        step.put("kind", "mkdir");
+      }
       else
       {
         boolean directory = provider.isDirectory(map.getSuffix());
         boolean existed = directory || provider.exists(map.getSuffix());
         step.put("kind", "deleteFile".equals(tool) ? directory ? "rmdir" : "delete" : "write");
         step.put("existed", existed);
+        step.put("found", existed && !directory ? provider.getVersion(map.getSuffix()) : null);
         RunUndo undo = load(run.issSubId, run.runId, true);
-        // A file changed several times in a row needs its first content only
+        // A file changed several times in a row needs its first content only, if nobody else changed it in between
         Map<String, Object> last = undo.steps.isEmpty() ? null : undo.steps.get(undo.steps.size() - 1);
-        if (last != null && "write".equals(last.get("kind")) && "write".equals(step.get("kind")) && last.get("path").equals(step.get("path"))) step.put("again", Boolean.TRUE);
+        if (last != null && "write".equals(last.get("kind")) && "write".equals(step.get("kind")) && last.get("path").equals(step.get("path")) && last.get("after") != null && last.get("after").equals(step.get("found"))) step.put("again", Boolean.TRUE);
         else if (existed && !directory)
         {
           Long n = undo.keep(read(provider, map.getSuffix()));
@@ -179,24 +200,27 @@ public class RunUndo
       System.out.println("WARN: undo of run " + run.runId + " will miss a step: " + e.getMessage());
       return null;
     }
+    finally { lock(run.runId).unlock(); }
   }
 
-  public static void after(WebSession session, AgentRun run, Map<String, Object> step)
+  // worked: the tool ended well. If it did not, or was stopped, it may have changed the files all the same
+  public static void after(WebSession session, AgentRun run, Map<String, Object> step, boolean worked)
   {
     if (run == null || step == null) return;
+    // Storages end their calls when the thread is stopped, but what happened must still be found out
+    boolean stopped = Thread.interrupted();
+    lock(run.runId).lock();
     try
     {
+      if (!worked && !happened(session, step)) return;
       RunUndo undo = load(run.issSubId, run.runId, true);
       undo.data.put("state", "done");
       undo.data.put("workingDir", run.workingDir);
       undo.data.put("chat", run.chatSessionId);
-      String target = String.valueOf(step.get("copy".equals(step.get("kind")) ? "to" : "path"));
-      if ("write".equals(step.get("kind")) || "copy".equals(step.get("kind")))
-      {
-        PathMap map = new PathMap("x/" + target, session);
-        step.put("after", map.getProvider() == null ? null : map.getProvider().getVersion(map.getSuffix()));
-      }
-      if (step.remove("again") != null) undo.steps.get(undo.steps.size() - 1).put("after", step.get("after"));
+      String kind = String.valueOf(step.get("kind"));
+      boolean again = step.remove("again") != null;
+      if ("write".equals(kind) || "copy".equals(kind) || "move".equals(kind)) step.put("after", version(session, String.valueOf(step.get("write".equals(kind) ? "path" : "to"))));
+      if (again) undo.steps.get(undo.steps.size() - 1).put("after", step.get("after"));
       else undo.steps.add(step);
       undo.store();
       run.undoSteps = undo.steps.size();
@@ -205,18 +229,88 @@ public class RunUndo
     {
       System.out.println("WARN: undo of run " + run.runId + " will miss a step: " + e.getMessage());
     }
+    finally
+    {
+      lock(run.runId).unlock();
+      if (stopped) Thread.currentThread().interrupt();
+    }
+  }
+
+  private static String version(WebSession session, String path) throws Exception
+  {
+    PathMap map = new PathMap("x/" + path, session);
+    return map.getProvider() == null ? null : map.getProvider().getVersion(map.getSuffix());
+  }
+
+  private static boolean isThere(WebSession session, Object path) throws Exception
+  {
+    PathMap map = new PathMap("x/" + path, session);
+    return map.getProvider() != null && map.getProvider().exists(map.getSuffix());
+  }
+
+  private static boolean happened(WebSession session, Map<String, Object> step) throws Exception
+  {
+    switch (String.valueOf(step.get("kind")))
+    {
+      case "write":
+        String now = version(session, String.valueOf(step.get("path")));
+        return now != null && !now.equals(step.get("found"));
+      case "delete": case "rmdir": return !isThere(session, step.get("path"));
+      case "move": return isThere(session, step.get("to")) && !isThere(session, step.get("path"));
+      case "copy": return isThere(session, step.get("to"));
+      default: return isThere(session, step.get("path"));
+    }
+  }
+
+  // The content a file had in version `old` is there again as version `now`: the other steps know it by that from here
+  // on. The file is followed through the moves before and after
+  private void carry(Map<String, Object> step, String before, String after, Object old, Object now)
+  {
+    if (old == null || now == null || old.equals(now)) return;
+    int at = 0;
+    while (at < steps.size() && steps.get(at) != step) at++;
+    String path = before;
+    for (int i = at - 1; path != null && i >= 0; i--) path = rename(steps.get(i), path, "to", "path", old, now);
+    path = after;
+    for (int i = at + 1; path != null && i < steps.size(); i++) path = rename(steps.get(i), path, "path", "to", old, now);
+  }
+
+  private static String rename(Map<String, Object> s, String path, String from, String to, Object old, Object now)
+  {
+    boolean move = "move".equals(s.get("kind")), own = path.equals(s.get("copy".equals(s.get("kind")) ? "to" : move ? from : "path"));
+    if (own) for (String field : new String[] { "found", "after", "back" }) if (old.equals(s.get(field))) s.put(field, now);
+    return move && FileNews.within(path, String.valueOf(s.get(from))) ? s.get(to) + path.substring(String.valueOf(s.get(from)).length()) : path;
   }
 
   // The run is over: its changes become a line in the chat, with the way back
   public static void finish(AgentRun run)
   {
-    if (run.undoSteps == 0 || run.session == null) return;
+    if (run.session == null) return;
+    try
+    {
+      // Stopped in the middle of a tool: what that changed belongs to it
+      for (int i = 0; i < 600 && run.toolsWorking.get() > 0; i++) Thread.sleep(100);
+      RunUndo undo = load(run.issSubId, run.runId, false);
+      if (undo == null || undo.steps.isEmpty()) return;
+      Map<String, Object> entry = undo.entry(run.session.asHttpSession());
+      if (run.includeHistory) AgentWorker.recordEntry(run.session.asHttpSession(), new HashMap<>(entry));
+      entry.put("type", "run_changed");
+      RunManager.emit(run.runId, entry, true);
+    }
+    catch (Exception e) { System.out.println("WARN: changes of run " + run.runId + " not shown: " + e.getMessage()); }
+  }
+
+  // The same for a run that a restart had interrupted and that is not resumed: only the user's own session is there
+  public static void finishInterrupted(AgentRun run, WebSession http)
+  {
     try
     {
       RunUndo undo = load(run.issSubId, run.runId, false);
-      if (undo == null) return;
-      Map<String, Object> entry = undo.entry(run.session.asHttpSession());
-      if (run.includeHistory) AgentWorker.recordEntry(run.session.asHttpSession(), new HashMap<>(entry));
+      if (undo == null || undo.steps.isEmpty() || run.workingDir == null) return;
+      RunSession session = new RunSession(run.runId, http);
+      session.setAttribute("workingDirectory", run.workingDir);
+      Map<String, Object> entry = undo.entry(session);
+      AgentWorker.recordEntry(session, run.chatSessionId, new HashMap<>(entry));
       entry.put("type", "run_changed");
       RunManager.emit(run.runId, entry, true);
     }
@@ -370,10 +464,12 @@ public class RunUndo
     {
       AgentRun run = RunManager.getOwned(runId, user);
       if (run != null && run.isActive()) throw new Exception("The run is still working. Stop it first.");
-      RunUndo undo = load(user, runId, false);
-      if (undo == null) throw new Exception("What this run changed is no longer kept.");
-      synchronized (RunUndo.class)
+      RunUndo undo;
+      lock(runId).lock();
+      try
       {
+        undo = load(user, runId, false);
+        if (undo == null) throw new Exception("What this run changed is no longer kept.");
         boolean left = false;
         for (Map<String, Object> step : undo.steps) if (back != Boolean.TRUE.equals(step.get("undone"))) left = true;
         if (!left) throw new Exception(back ? "The changes of this run are undone already." : "There is nothing to put back.");
@@ -383,6 +479,7 @@ public class RunUndo
         undo.store();
         answer.put("count", done);
       }
+      finally { lock(runId).unlock(); }
       TreeWatcher.refresh(session, (java.util.Collection<String>) null);
       answer.put("undone", "undone".equals(undo.data.get("state")));
       AgentWorker.markUndone(session, runId, "undone".equals(undo.data.get("state")));
@@ -440,7 +537,7 @@ public class RunUndo
   }
 
   // Puts a content (null: no file) where another one is, which is kept under `keepAs`
-  private void replace(WebSession session, Map<String, Object> s, String path, Object expected, byte[] content, String keepAs, String versionAs, boolean force) throws Exception
+  private void replace(WebSession session, Map<String, Object> s, String path, Object expected, byte[] content, Object contentWas, String keepAs, String versionAs, boolean force) throws Exception
   {
     PathMap map = place(session, path);
     FileProvider provider = map.getProvider();
@@ -458,7 +555,10 @@ public class RunUndo
       if (content != null)
       {
         write(provider, map.getSuffix(), content);
-        s.put(versionAs, provider.getVersion(map.getSuffix()));
+        String made = provider.getVersion(map.getSuffix());
+        carry(s, path, path, contentWas, made);
+        if ("back".equals(versionAs) && contentWas != null) s.put("found", made);
+        s.put(versionAs, made);
       }
       else
       {
@@ -468,6 +568,19 @@ public class RunUndo
     }
     if (content == null) FileNews.deleted(session, path);
     else FileNews.changed(session, path, "", null);
+  }
+
+  private void move(WebSession session, Map<String, Object> s, boolean back) throws Exception
+  {
+    String from = String.valueOf(s.get(back ? "to" : "path")), to = String.valueOf(s.get(back ? "path" : "to"));
+    // Some storages give a moved file another version. What it was known by before counts, unless it was changed since
+    String known = back ? "after" : "found", other = back ? "found" : "after";
+    Object was = version(session, from);
+    move(session, from, to);
+    Object made = version(session, to);
+    if (was == null || !was.equals(s.get(known))) return;
+    carry(s, back ? to : null, back ? null : to, s.get(other), made);
+    s.put(other, made);
   }
 
   private static void move(WebSession session, String from, String to) throws Exception
@@ -499,14 +612,14 @@ public class RunUndo
         if (Boolean.TRUE.equals(s.get("lost"))) throw new Exception("its old content was too large to be kept");
         byte[] old = kept(s.get("before"));
         if (old == null && Boolean.TRUE.equals(s.get("existed"))) throw new Exception("its old content is no longer kept");
-        replace(session, s, path, "delete".equals(s.get("kind")) ? null : s.get("after"), old, "redo", "back", force);
+        replace(session, s, path, "delete".equals(s.get("kind")) ? null : s.get("after"), old, s.get("found"), "redo", "back", force);
         break;
       case "copy":
         PathMap copy = place(session, s.get("to"));
         if (copy.getProvider().isDirectory(copy.getSuffix())) throw new Exception("a copied folder is not taken back");
-        replace(session, s, String.valueOf(s.get("to")), s.get("after"), null, "redo", "back", force);
+        replace(session, s, String.valueOf(s.get("to")), s.get("after"), null, null, "redo", "back", force);
         break;
-      case "move": move(session, String.valueOf(s.get("to")), path); break;
+      case "move": move(session, s, true); break;
       case "mkdir": folder(session, path, false); break;
       case "rmdir": folder(session, path, true); break;
     }
@@ -520,10 +633,10 @@ public class RunUndo
       case "write": case "copy":
         byte[] made = kept(s.get("redo"));
         if (made == null) throw new Exception("its content is no longer kept");
-        replace(session, s, "copy".equals(s.get("kind")) ? String.valueOf(s.get("to")) : path, s.get("back"), made, "before2", "after", force);
+        replace(session, s, "copy".equals(s.get("kind")) ? String.valueOf(s.get("to")) : path, s.get("back"), made, s.get("after"), "before2", "after", force);
         break;
-      case "delete": replace(session, s, path, s.get("back"), null, "before2", "after", force); break;
-      case "move": move(session, path, String.valueOf(s.get("to"))); break;
+      case "delete": replace(session, s, path, s.get("back"), null, null, "before2", "after", force); break;
+      case "move": move(session, s, false); break;
       case "mkdir": folder(session, path, true); break;
       case "rmdir": folder(session, path, false); break;
     }

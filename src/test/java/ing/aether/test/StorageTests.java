@@ -289,6 +289,81 @@ public class StorageTests
     same(drive.getVersion("mydrive/notes"), null, "a folder has none");
   }
 
+  // Drive gives a long folder in pages, and lets two files have one name
+  public static void allOfAFolderAndTheFileThatWasMeant() throws Exception
+  {
+    int[] failing = { -1 };
+    FakeDrive fake = new FakeDrive()
+    {
+      @Override @SuppressWarnings("unchecked") public String list(String query, String token)
+      {
+        if (!query.contains("in parents")) return super.list(query, token);
+        int page = token == null ? 0 : Integer.parseInt(token);
+        if (page == failing[0]) return null;
+        try
+        {
+          Object[] all = (Object[]) ((Map<String, Object>) new JSON().parse(new JSON.ReaderSource(new java.io.StringReader(super.list(query, null))))).get("files");
+          Map<String, Object> out = new HashMap<>();
+          out.put("files", java.util.Arrays.copyOfRange(all, Math.min(all.length, page * 100), Math.min(all.length, page * 100 + 100)));
+          if (all.length > page * 100 + 100) out.put("nextPageToken", String.valueOf(page + 1));
+          return new JSON().toJSON(out);
+        }
+        catch (Exception e) { throw new IllegalStateException(e); }
+      }
+    };
+    String box = fake.add("box", "rootid", FOLDER, new byte[0]);
+    for (int i = 0; i < 250; i++) fake.add("file " + i, box, "text/plain", ("text " + i).getBytes());
+    GoogleDriveProvider drive = new GoogleDriveProvider("u", "Google Drive u", fake, "Google Drive u");
+    same(drive.listFiles("mydrive/box").size(), 250, "all of the pages");
+    same(new String(drive.getInputStream("mydrive/box/file 249").readAllBytes()), "text 249", "the last one");
+    failing[0] = 1;
+    check(fails(() -> drive.listFiles("mydrive/box")), "a page that fails is an error, not the end of the folder");
+    failing[0] = -1;
+
+    fake.add("file 7", box, "text/plain", "another".getBytes());
+    drive.listFiles("mydrive/box");
+    check(fails(() -> { drive.delete("mydrive/box/file 7", false); return null; }), "which of two is meant is not guessed");
+    check(fails(() -> { drive.rename("mydrive/box/file 7", "x"); return null; }), "nor when one is renamed");
+    same(fake.files.values().stream().filter(f -> Boolean.TRUE.equals(f.get("trashed"))).count(), 0L, "none is gone");
+    drive.delete("mydrive/box/file 8", false);
+    check(!drive.exists("mydrive/box/file 8"), "one of its own name is deleted");
+  }
+
+  // The page must not hear "written" of a text that lies in the trash
+  public static void whatIsInTheTrashIsNotWrittenTo() throws Exception
+  {
+    FakeDrive fake = new FakeDrive();
+    String box = fake.add("box", "rootid", FOLDER, new byte[0]), old = fake.add("a.txt", box, "text/plain", "old".getBytes());
+    GoogleDriveProvider drive = new GoogleDriveProvider("u", "Google Drive u", fake, "Google Drive u");
+    same(new String(drive.getInputStream("mydrive/box/a.txt").readAllBytes()), "old", "it is known");
+    fake.files.get(old).put("trashed", Boolean.TRUE);
+    write(drive, "mydrive/box/a.txt", "new");
+    same(new String(fake.contents.get(old)), "old", "the one in the trash stays as it is");
+    same(new String(drive.getInputStream("mydrive/box/a.txt").readAllBytes()), "new", "a new one has the text");
+  }
+
+  // A pipe never ends: opening one, or copying it, would wait for ever. And a copy onto itself emptied the file
+  public static void aFolderOnDiskWithOddThingsInIt() throws Exception
+  {
+    java.nio.file.Path root = java.nio.file.Files.createTempDirectory("aether-odd");
+    java.nio.file.Files.createDirectories(root.resolve("box"));
+    java.nio.file.Files.write(root.resolve("box/a.txt"), "kept".getBytes());
+    if (new ProcessBuilder("mkfifo", root.resolve("box/pipe").toString()).start().waitFor() != 0) return;
+    ing.aether.data.LocalFileProvider p = new ing.aether.data.LocalFileProvider("u", root.toString(), "Disk");
+    boolean[] ended = { false };
+    Thread t = new Thread(() ->
+    {
+      try { TextFile.read(p, "box/pipe"); } catch (Exception e) {}
+      ended[0] = true;
+    });
+    t.setDaemon(true);
+    t.start();
+    t.join(4000);
+    check(ended[0], "reading a pipe comes to an end");
+    try { p.copy("box/a.txt", "box/a.txt"); } catch (Exception e) {}
+    same(new String(java.nio.file.Files.readAllBytes(root.resolve("box/a.txt"))), "kept", "a file copied onto itself");
+  }
+
   // Two projects side by side, the first with links into the second: to a folder, to a file, and one in a folder of its own
   static java.nio.file.Path linked() throws Exception
   {

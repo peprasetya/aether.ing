@@ -71,6 +71,26 @@ public interface FileProvider
   OutputStream getOutputStream(String path) throws Exception;
 
   /**
+   * Replaces the content of a file, or makes it. What breaks off on the way must not leave half a text, as far as the
+   * storage can do that.
+   */
+  default void write(String path, byte[] content) throws Exception
+  {
+    try (OutputStream os = getOutputStream(path)) { os.write(content); }
+  }
+
+  /**
+   * The path below this storage that a path leads to, with links followed: the same when the storage has none, null
+   * when it leads out of the storage.
+   */
+  default String realPath(String path) throws Exception {return path;}
+
+  /**
+   * The user has removed this storage: connections can be ended.
+   */
+  default void close() {}
+
+  /**
    * A token that is another one whenever the content of the file is (its checksum, or its time and size), so a save
    * can tell that somebody else changed the file meanwhile. Null when there is no file at the path.
    */

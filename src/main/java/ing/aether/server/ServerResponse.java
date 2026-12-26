@@ -173,6 +173,17 @@ class ServerResponse extends WebResponse
   // The end of the answer. An answer shorter than it announced cannot be followed by another on this connection
   void complete() throws IOException
   {
+    if (isBroken())
+    {
+      keepAlive = false;
+      if (committed)
+      {
+        out.flush();
+        return;
+      }
+      reset();
+      sendError(500);
+    }
     flushWriter();
     if (!committed)
     {

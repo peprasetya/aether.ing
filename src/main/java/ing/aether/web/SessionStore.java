@@ -167,8 +167,6 @@ public class SessionStore
     {
       check();
       end(this);
-      // A shell would go on, for whoever uses this browser next
-      ing.aether.socket.TerminalSocket.closeFor(id);
       save();
     }
   }
@@ -187,6 +185,8 @@ public class SessionStore
     }
     session.valid = false;
     session.attributes.clear();
+    // Its sockets, a shell among them, would go on, for whoever uses this browser next
+    ing.aether.socket.SocketRouter.endSession(session.id);
   }
 
   // The session a request's Cookie header names, if it still lives; a request counts as use. Every request and every
@@ -217,7 +217,6 @@ public class SessionStore
     {
       if (!session.refused()) continue;
       end(session);
-      ing.aether.socket.SocketRouter.endSession(session.id);
       ended = true;
     }
     if (ended) save();

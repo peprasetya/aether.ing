@@ -91,6 +91,9 @@ public class Portal implements Filter
       filterChain.doFilter(request,response);
       return;
     }
-    Dispatcher.handle(new ServletWebRequest(req),new ServletWebResponse(resp),pages);
+    ServletWebResponse answer=new ServletWebResponse(resp);
+    Dispatcher.handle(new ServletWebRequest(req),answer,pages);
+    // The container closes the connection then, and the browser sees that something is missing
+    if (answer.isBroken()) throw new IOException("the answer to "+path+" broke off");
   }
 }

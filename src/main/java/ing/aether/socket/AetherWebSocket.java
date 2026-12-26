@@ -114,6 +114,7 @@ public class AetherWebSocket
           // A (re)connecting tab: remember who it is, then replay what it missed of the runs it shows
           if (data.get("clientId") instanceof String) session.getUserProperties().put(CLIENT_ID, data.get("clientId"));
           session.getUserProperties().put(VISIBLE, !Boolean.FALSE.equals(data.get("visible")));
+          sendRaw(session, json.toJSON(Map.of("type", "welcome", "user", ing.aether.beans.BeanObject.userKey(issSubId))));
           Map<String, Object> cursors = data.get("cursors") instanceof Map ? (Map<String, Object>) data.get("cursors") : null;
           ing.aether.tools.ai.run.RunManager.attach(session, cursors);
         } else if ("ping".equals(type))
@@ -167,7 +168,7 @@ public class AetherWebSocket
           if (!ing.aether.tools.ai.run.RunManager.resume(runId, httpSession)) sendError(session, "not_resumable", "This run cannot be resumed.");
         } else if ("dismiss_run".equals(type))
         {
-          ing.aether.tools.ai.run.RunManager.dismiss(ing.aether.tools.ai.run.RunManager.getOwned(runId, issSubId));
+          ing.aether.tools.ai.run.RunManager.dismiss(ing.aether.tools.ai.run.RunManager.getOwned(runId, issSubId), httpSession);
         } else if ("list_runs".equals(type))
         {
           ing.aether.tools.ai.run.RunManager.attach(session, null);
@@ -179,16 +180,20 @@ public class AetherWebSocket
           final ing.aether.web.WebSession undoSession = httpSession;
           final boolean back = "undo_run".equals(type), force = Boolean.TRUE.equals(data.get("force"));
           ing.aether.tools.ai.run.RunManager.AI_EXECUTOR.submit(() -> ing.aether.tools.ai.run.RunUndo.request(session, undoSession, runId, back, force));
+        } else if (("permission_response".equals(type) || "question_response".equals(type)) && !(data.get("requestId") instanceof String))
+        {
+          // A page from before the questions had numbers cannot say which one it means
+          sendError(session, "old_page", "Aether was updated. Reload this page to answer.");
         } else if ("permission_response".equals(type))
         {
           boolean granted = Boolean.TRUE.equals(data.get("granted"));
           String reason = data.get("reason") instanceof String ? (String) data.get("reason") : null;
           String runTarget = resolveRunTarget(httpSession, runId, issSubId);
-          if (!ing.aether.tools.ai.AgentWorker.handlePermission(runTarget, granted, reason, Boolean.TRUE.equals(data.get("always")))) sendError(session, "already_resolved", "This request was already answered on another device.");
+          if (!ing.aether.tools.ai.AgentWorker.handlePermission(runTarget, (String) data.get("requestId"), granted, reason, Boolean.TRUE.equals(data.get("always")))) sendError(session, "already_resolved", "This request was already answered on another device.");
         } else if ("question_response".equals(type))
         {
           String runTarget = resolveRunTarget(httpSession, runId, issSubId);
-          if (!ing.aether.tools.ai.AgentWorker.handleQuestionAnswers(runTarget, data.get("answers"))) sendError(session, "already_resolved", "These questions were already answered on another device.");
+          if (!ing.aether.tools.ai.AgentWorker.handleQuestionAnswers(runTarget, (String) data.get("requestId"), data.get("answers"))) sendError(session, "already_resolved", "These questions were already answered on another device.");
         } else if ("decision_response".equals(type))
         {
           Map<String, Object> answer = data.get("answer") instanceof Map ? (Map<String, Object>) data.get("answer") : new HashMap<>();
@@ -396,11 +401,19 @@ public class AetherWebSocket
   // The session behind these sockets has been ended: the page comes back with a new one, which nobody is signed in to
   public static void closeFor(String httpSessionId)
   {
+    forget(httpSessionId);
     for (WebSocket s : socketsOfHttpSession(httpSessionId))
     {
       try { s.close(NO_SESSION_CLOSE, "signed out"); }
       catch (IOException e) { System.out.println("WARN: socket of an ended login not closed: " + e.getMessage()); }
     }
+  }
+
+  // What was kept for a session or a run that is over
+  public static void forget(String httpSessionId)
+  {
+    lastNotify.remove(httpSessionId);
+    sessionBuffers.remove(httpSessionId);
   }
 
   public static boolean isVisible(WebSocket s)

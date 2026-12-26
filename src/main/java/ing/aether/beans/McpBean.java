@@ -60,7 +60,7 @@ public class McpBean extends BeanObject
         for (Map<String, Object> other:UserSettings.getMcpServers(issSubId))
         {
           String otherName=String.valueOf(other.get("name"));
-          if (!otherName.equals(name) && otherName.replaceAll("[^A-Za-z0-9_-]", "_").equalsIgnoreCase(name.replaceAll("[^A-Za-z0-9_-]", "_"))) throw new Exception("The name is too close to your server \""+otherName+"\"");
+          if (!otherName.equals(name) && McpClient.serverPart(otherName).equals(McpClient.serverPart(name))) throw new Exception("The name is too close to your server \""+otherName+"\"");
         }
         McpClient.checkAddress(url, isAdmin());
 

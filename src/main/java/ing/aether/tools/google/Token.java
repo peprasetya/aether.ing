@@ -25,11 +25,13 @@ public class Token
   
   private String clientId;
   private String clientSecret;
-  private String refreshToken=null;
-  private String accessToken=null;
+  private volatile String refreshToken=null;
+  private volatile String accessToken=null;
   private String lastTokenMessage=null;
   private String lastError=null;
-  private long tokenExpire=0;
+  private volatile long tokenExpire=0;
+  // One call renews the token, the others wait for it: they would be refused without one
+  private final java.util.concurrent.locks.ReentrantLock renewing=new java.util.concurrent.locks.ReentrantLock();
   private final JSON json = new JSON();
 
   public Token(String clientId,String clientSecret, String refreshToken)
@@ -164,11 +166,13 @@ System.out.println(result);
   private String httpGet(String url, boolean retryOn403)
   {
     HttpURLConnection urlConn = null;
+    String used = null;
     try
     {
       urlConn=open(url);
       urlConn.setRequestMethod("GET");
       String bearer=getAccessToken();
+      used=bearer;
       if (bearer!=null)
         urlConn.setRequestProperty( "Authorization", "Bearer "+bearer);
       urlConn.setUseCaches( false );
@@ -177,8 +181,7 @@ System.out.println(result);
       if (responseCode == 403 && retryOn403 && refreshToken != null)
       {
         urlConn.disconnect();
-        accessToken = null;
-        refreshToken(refreshToken);
+        renew(used);
         return httpGet(url, false);
       }
 
@@ -241,6 +244,7 @@ System.out.println(result);
   private String httpPatch(String url, byte[] body, String contentType, boolean retryOn403)
   {
     HttpURLConnection urlConn = null;
+    String used = null;
     try
     {
       urlConn=open(url);
@@ -252,6 +256,7 @@ System.out.println(result);
       urlConn.setRequestProperty( "Charset", StandardCharsets.UTF_8.name());
       urlConn.setRequestProperty( "Content-Length", Integer.toString(body.length));
       String bearer=getAccessToken();
+      used=bearer;
       if (bearer!=null)
         urlConn.setRequestProperty( "Authorization", "Bearer "+bearer);
       urlConn.setUseCaches( false );
@@ -264,8 +269,7 @@ System.out.println(result);
       if (responseCode == 403 && retryOn403 && refreshToken != null)
       {
         urlConn.disconnect();
-        accessToken = null;
-        refreshToken(refreshToken);
+        renew(used);
         return httpPatch(url, body, contentType, false);
       }
 
@@ -294,6 +298,7 @@ System.out.println(result);
   private String httpPost(String url,String message,String contentType,boolean useBearer, boolean retryOn403)
   {
     HttpURLConnection urlConn = null;
+    String used = null;
     try
     {
       byte[] body=message.getBytes(StandardCharsets.UTF_8);
@@ -307,6 +312,8 @@ System.out.println(result);
       if (useBearer)
       {
         String bearer=getAccessToken();
+        used=bearer;
+      used=bearer;
         if (bearer!=null)
           urlConn.setRequestProperty( "Authorization", "Bearer "+bearer);
       }
@@ -320,8 +327,7 @@ System.out.println(result);
       if (responseCode == 403 && useBearer && retryOn403 && refreshToken != null)
       {
         urlConn.disconnect();
-        accessToken = null;
-        refreshToken(refreshToken);
+        renew(used);
         return httpPost(url, message, contentType, useBearer, false);
       }
 
@@ -350,12 +356,26 @@ System.out.println(result);
     
   public String getAccessToken()
   {
-    if (refreshToken!=null && tokenExpire<System.currentTimeMillis())
+    if (refreshToken==null || tokenExpire>=System.currentTimeMillis()) return accessToken;
+    renewing.lock();
+    try
     {
-      accessToken=null;
-      refreshToken(refreshToken);
+      if (tokenExpire<System.currentTimeMillis())
+      {
+        refreshToken(refreshToken);
+        if (tokenExpire<System.currentTimeMillis()) accessToken=null;
+      }
+      return accessToken;
     }
-    return accessToken;
+    finally { renewing.unlock(); }
+  }
+
+  // A call was refused with this token. The old one stays in use for the others until there is a new one
+  private void renew(String used)
+  {
+    renewing.lock();
+    try { if (accessToken==null || accessToken.equals(used)) refreshToken(refreshToken); }
+    finally { renewing.unlock(); }
   }
 
   
@@ -363,15 +383,20 @@ System.out.println(result);
   private void grabAccessToken(String data)
   {
     lastTokenMessage=data;
-    accessToken=null;
     // A revoked or de-scoped refresh token makes the POST fail and return null; that is a
     // recoverable "needs re-authorization" state, not a crash
-    if (data==null) return;
+    if (data==null)
+    {
+      if (isRefused()) accessToken=null;
+      return;
+    }
     Map<String, Object> authObj=(Map<String, Object>)json.parse(new JSON.ReaderSource(new StringReader(data)));
     if (authObj==null) return;
-    accessToken=(String)authObj.get("access_token");
+    String given=(String)authObj.get("access_token");
+    if (given==null) return;
+    accessToken=given;
     Object expires=authObj.get("expires_in");
-    if (accessToken!=null && expires instanceof Number)
+    if (expires instanceof Number)
       tokenExpire=System.currentTimeMillis()+(((Number)expires).intValue()*1000);
     if (authObj.containsKey("refresh_token"))refreshToken=(String)authObj.get("refresh_token");
   }

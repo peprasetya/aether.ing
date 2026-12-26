@@ -72,6 +72,7 @@ public class PageRenderer implements Renderer
       {
         // A player that seeks or closes drops the connection mid-stream: that is not a failure worth a stack trace
         System.out.println("WARN: " + request.getRequestURI() + " stream ended early: " + e.getMessage());
+        response.breakOff();
       }
       return;
     }

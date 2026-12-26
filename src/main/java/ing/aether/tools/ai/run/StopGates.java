@@ -256,11 +256,14 @@ public class StopGates
 
   // ===== git checkpoints (SSH working directories only) =====
 
+  // git as the server runs it by itself: none of the programs a project's own settings may name
+  private static final String GIT = "git() { command git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c diff.external= -c safe.bareRepository=explicit \"$@\"; }; ";
+
   // Records the pre-run state under a private ref; the user's HEAD, index and stash list stay untouched
   public static void captureGitBase(WebSession session, AgentRun run)
   {
     if (run == null || run.gitBase != null || !AITools.isSshWorkingDir(session)) return;
-    String cmd = "git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 3; base=$(git stash create 2>/dev/null); [ -z \"$base\" ] && base=$(git rev-parse HEAD 2>/dev/null); [ -z \"$base\" ] && exit 4; git update-ref refs/aether/runs/" + run.runId + "/base $base && echo $base";
+    String cmd = GIT + "git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 3; base=$(git stash create 2>/dev/null); [ -z \"$base\" ] && base=$(git rev-parse HEAD 2>/dev/null); [ -z \"$base\" ] && exit 4; git update-ref refs/aether/runs/" + run.runId + "/base $base && echo $base";
     try
     {
       String out = AITools.runCommand(session, cmd, 30);
@@ -280,7 +283,7 @@ public class StopGates
     if (run.gitBase == null || session == null) return null;
     try
     {
-      String out = AITools.runCommand(session, "git --no-pager diff " + run.gitBase + " --stat; echo; git --no-pager diff " + run.gitBase + "; git status --porcelain --untracked-files=all | grep '^??' | sed 's/^?? /new file: /'", 60);
+      String out = AITools.runCommand(session, GIT + "git --no-pager diff --no-ext-diff --no-textconv " + run.gitBase + " --stat; echo; git --no-pager diff --no-ext-diff --no-textconv " + run.gitBase + "; git status --porcelain --untracked-files=all | grep '^??' | sed 's/^?? /new file: /'", 60);
       if (out == null || !out.startsWith("Exit code:")) return null;
       return out.substring(out.indexOf('\n') + 1);
     }

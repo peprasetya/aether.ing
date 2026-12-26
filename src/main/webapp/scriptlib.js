@@ -384,6 +384,12 @@ function signalLoginCheck()
  const now=Date.now();
  if (now-lastLoginSignal<3000) return;
  lastLoginSignal=now;
+ // Signing in brings a new session: the connection of this page still belongs to the one before
+ if (wsTarget)
+ {
+  webDisconnect();
+  webConnect();
+ }
  if (messageListener)messageListener({data:'checkLogin'});
 }
 
@@ -489,6 +495,7 @@ function webConnect()
   ws = null;
  }
  reconnect=true;
+ wsUser=null;
  if (window.WebSocket)ws=new WebSocket(location);
  else if (window.MozWebSocket)ws=new MozWebSocket(location);
  if (ws)
@@ -520,8 +527,6 @@ let wsNoSessionSince = 0;
 
 function wakeWsSession()
 {
-  wsOutbox = wsInFlight.concat(wsOutbox);
-  wsInFlight = [];
   const now = Date.now();
   if (now - wsNoSessionSince > 60000)
   {
@@ -552,7 +557,6 @@ function wsClose(event)
     wakeWsSession();
     return;
    }
-   wsInFlight=[];
    wsFailCount++;
    if (wsFailCount<5) setTimeout(webConnect,1000);
    else setTimeout(webConnect,15000);
@@ -913,7 +917,7 @@ function deleteTickedFiles()
   const what = paths.length === 1 ? '"' + paths[0].substring(paths[0].lastIndexOf('/') + 1) + '"' : paths.length + ' ticked files';
   showConfirm('Delete ' + what + '?' + deletionNote(paths[0]), function()
   {
-    deletedHere = deletedHere.concat(paths);
+    deletingHere(paths);
     treeOperation('deleteitem/' + encodePath(paths[0]), 'paths=' + encodeURIComponent(JSON.stringify(paths)), 'Deleting ' + (paths.length === 1 ? pathName(paths[0]) : paths.length + ' files') + '…', treeRowsOf(paths));
   }, 'Delete');
 }
@@ -1451,6 +1455,13 @@ let arrivedDoc = null;
 let docQuiet = 0;       // above 0 while the program itself changes the text
 let draftTimer = null;
 let lastUserInput = Date.now();
+let lastTyped = 0;      // when the user last changed the open text
+let calmTurn = -1;      // the openTurn of a file the AI has brought up: it does not take the keyboard
+
+function isTyping()
+{
+  return !!openDoc && Date.now() - lastTyped < 15000;
+}
 
 // FNV-1a 32-bit; must stay identical to fnv1a() in SaveBean.java
 function fnv1aHash(str)
@@ -1508,6 +1519,12 @@ function unixLineEnds(text)
   return text.indexOf('\r') < 0 ? text : text.replace(/\r\n?/g, '\n');
 }
 
+// The line end most lines of a stored text have; raw is that text and base the editor's form of it
+function usualLineEnd(raw, base)
+{
+  return (raw.match(/\r\n/g) || []).length > (base.split('\n').length - 1) / 2 ? '\r\n' : '\n';
+}
+
 // Where a position of the editor's text lies in the text as it is stored
 function storedIndex(raw, index)
 {
@@ -1530,7 +1547,14 @@ function storedChange(doc, text)
 // The user's text: while an AI edit is shown for review the editor holds old and new side by side
 function documentText()
 {
-  return pendingEditReview ? pendingEditReview.original : editor.getValue();
+  return wholeCharacters(pendingEditReview ? pendingEditReview.original : editor.getValue());
+}
+
+// Half an emoji cannot be sent nor stored: the sign for an unknown character takes its place, as it is shown
+function wholeCharacters(text)
+{
+  if (text.isWellFormed && text.isWellFormed()) return text;
+  return text.replace(/[\ud800-\udbff][\udc00-\udfff]|[\ud800-\udfff]/g, function(c) { return c.length === 2 ? c : '\ufffd'; });
 }
 
 function documentChanged()
@@ -1684,9 +1708,8 @@ function placeDocument(url, info)
   }
   initEditor();
   if (!editor) return;
-  const crlf = (info.text.match(/\r\n/g) || []).length;
   openDoc = { url: url, version: info.version, charset: info.charset, raw: info.text, base: unixLineEnds(info.text), eol: '\n', saving: false, waiters: [], failures: 0, halted: null };
-  if (crlf > (openDoc.base.split('\n').length - 1) / 2) openDoc.eol = '\r\n';
+  openDoc.eol = usualLineEnd(openDoc.raw, openDoc.base);
   setEditorLanguage(name);
   quietly(function() { editor.setValue(openDoc.base); });
   // Each file has a history of its own: undo must never bring another file's text back
@@ -1699,15 +1722,17 @@ function placeDocument(url, info)
   {
     setEditorText(unixLineEnds(orphan.raw), '+draft');
     documentGone();
+    takeDraft(orphan);
   }
   else restoreDraft(info);
   // Every load ends here, a reload of the page too: a document opens the way the last one was looked at
   const inViewer = isMarkdownFile(url) && markdownViewPreferred();
+  const calm = calmTurn === openTurn;
   if (inViewer) showView('markdown');
   setTimeout(function()
   {
     editor.refresh();
-    if (!inViewer) editor.focus();
+    if (!inViewer && !calm) editor.focus();
   }, 10);
 }
 
@@ -1817,7 +1842,8 @@ function saveBody(doc, change, whole, force)
 // done({ result, version, reason }): what SaveBean answered, or 'login' / 'offline' when the save never reached it
 function sendDocument(doc, change, force, done, whole)
 {
-  makeRequest('save/' + encodePath(doc.url), saveBody(doc, change, whole, force), false, function(req)
+  const url = doc.url;
+  makeRequest('save/' + encodePath(url), saveBody(doc, change, whole, force), false, function(req)
   {
     const xml = req.status === 200 ? req.responseXML : null;
     const part = function(name)
@@ -1828,6 +1854,8 @@ function sendDocument(doc, change, force, done, whole)
     const answer = { result: part('result') || (xml ? 'login' : 'offline'), version: part('version'), reason: part('reason') };
     // The server has another text to apply the change to: once more with all of it
     if (answer.result === 'resync' && !whole) sendDocument(doc, change, force, done, true);
+    // Renamed or moved on the way: it is not gone, only no longer there
+    else if (answer.result === 'gone' && doc.url !== url) sendDocument(doc, change, force, done, whole);
     else done(answer);
   });
 }
@@ -1923,6 +1951,7 @@ function scheduleSave(delay)
 function triggerAutoSave()
 {
   if (docQuiet || !openDoc || isViewerFile(currentFileUrl)) return;
+  lastTyped = Date.now();
   if (openDoc.halted === 'encoding')
   {
     openDoc.halted = null;
@@ -1957,6 +1986,8 @@ function baseOn(doc, info)
 {
   doc.raw = info.text;
   doc.base = unixLineEnds(info.text);
+  // A file that was empty or of one line has none to go by: it keeps what it had
+  if (doc.base.indexOf('\n') >= 0) doc.eol = usualLineEnd(doc.raw, doc.base);
   doc.version = info.version;
   doc.charset = info.charset;
   doc.failures = 0;
@@ -2062,6 +2093,7 @@ function documentNews(news)
       else
       {
         dropDraft(openDoc.url);
+        openDoc.before = (openDoc.before || []).concat(openDoc.url);
         currentFileUrl = window.openedFile = openDoc.url = editorDocUrl = to;
         setFileName(pathName(to), false);
         setEditorLanguage(pathName(to));
@@ -2072,12 +2104,16 @@ function documentNews(news)
     showAddress();
     return;
   }
-  if (news.type === 'file_deleted' && within(currentFileUrl, news.path))
+  if (news.type !== 'file_deleted') return;
+  // Asked for once is once: the same name may be a new file later
+  const known = deletedHere.some(function(d) { return d.path === news.path && Date.now() - d.time < 300000; });
+  deletedHere = deletedHere.filter(function(d) { return d.path !== news.path; });
+  if (within(currentFileUrl, news.path))
   {
     // Deleted right here: the user knows. Anybody else's deletion is shown, the text stays until they decide
-    if (deletedHere.indexOf(news.path) >= 0 || !openDoc)
+    if (known || !openDoc)
     {
-      if (openDoc) dropDraft(openDoc.url);
+      if (openDoc) dropDraft(openDoc.url, true);
       openDoc = null;
       closeDocument();
     }
@@ -2085,8 +2121,13 @@ function documentNews(news)
   }
 }
 
-// Paths this page has asked the server to delete
+// What this page has asked the server to delete: { path, time }
 let deletedHere = [];
+
+function deletingHere(paths)
+{
+  deletedHere = deletedHere.concat(paths.map(function(path) { return { path: path, time: Date.now() }; }));
+}
 
 // ----- Text that is not stored yet, kept in this browser until it is -----
 function draftPrefix()
@@ -2110,42 +2151,85 @@ function keepDraft()
   const draft = { raw: storedChange(doc, documentText()).raw, version: doc.version, charset: doc.charset, baseLen: doc.raw.length, baseHash: fnv1aHash(doc.raw), conflict: doc.halted === 'conflict', time: Date.now() };
   try
   {
-    localStorage.setItem(draftPrefix() + doc.url, JSON.stringify(draft));
+    localStorage.setItem(draftKey(doc.url), JSON.stringify(draft));
     return true;
   }
   catch (e) { return false; }
 }
 
-function readDraft(url)
+// Each tab keeps its own: two of them may have the same file open, and what one keeps here can be the only copy of its
+// text. A name without the part behind the line end is from before December 2026
+function draftKey(url)
 {
-  try { return JSON.parse(localStorage.getItem(draftPrefix() + url)); } catch (e) { return null; }
+  return draftPrefix() + url + '\n' + aiClientId;
 }
 
-function dropDraft(url)
+function draftKeys()
+{
+  const out = [];
+  try { for (let i = 0; i < localStorage.length; i++) if (localStorage.key(i).indexOf(draftPrefix()) === 0) out.push(localStorage.key(i)); } catch (e) {}
+  return out;
+}
+
+function draftUrlOf(key)
+{
+  return key.substring(draftPrefix().length).split('\n')[0];
+}
+
+function draftAt(key)
+{
+  let draft = null;
+  try { draft = JSON.parse(localStorage.getItem(key)); } catch (e) {}
+  if (!draft || typeof draft.raw !== 'string') return null;
+  draft.key = key;
+  return draft;
+}
+
+function dropDraftAt(key)
+{
+  try { localStorage.removeItem(key); } catch (e) {}
+}
+
+// The text of this tab, or the latest one of another
+function readDraft(url)
+{
+  const own = draftAt(draftKey(url));
+  if (own) return own;
+  return draftKeys().filter(function(key) { return draftUrlOf(key) === url; }).map(draftAt).filter(Boolean).sort(function(a, b) { return b.time - a.time; })[0] || null;
+}
+
+// Without all only that of this tab
+function dropDraft(url, all)
 {
   if (openDoc && openDoc.url === url && draftTimer)
   {
     clearTimeout(draftTimer);
     draftTimer = null;
   }
-  try { localStorage.removeItem(draftPrefix() + url); } catch (e) {}
+  if (all) draftKeys().forEach(function(key) { if (draftUrlOf(key) === url) dropDraftAt(key); });
+  else dropDraftAt(draftKey(url));
 }
 
 function draftUrls()
 {
-  const out = [];
-  try { for (let i = 0; i < localStorage.length; i++) if (localStorage.key(i).indexOf(draftPrefix()) === 0) out.push(localStorage.key(i).substring(draftPrefix().length)); } catch (e) {}
-  return out;
+  return draftKeys().map(draftUrlOf).filter(function(url, i, all) { return all.indexOf(url) === i; });
+}
+
+// The text kept by another tab is in this one now, which keeps it from here on
+function takeDraft(draft)
+{
+  if (draft.key !== draftKey(openDoc.url) && keepDraft()) dropDraftAt(draft.key);
 }
 
 // The file has just been opened: text of the last time that never reached the storage comes back
 function restoreDraft(info)
 {
   const draft = readDraft(openDoc.url);
-  if (!draft || typeof draft.raw !== 'string') return;
-  if (draft.raw === info.text)
+  if (!draft) return;
+  // The same text, or one that did reach the storage although its answer did not come back, and was changed since
+  if (draft.raw === info.text || (info.stored || []).indexOf(draft.raw.length + ':' + fnv1aHash(draft.raw)) >= 0)
   {
-    dropDraft(openDoc.url);
+    dropDraftAt(draft.key);
     return;
   }
   setEditorText(unixLineEnds(draft.raw), '+draft');
@@ -2156,6 +2240,7 @@ function restoreDraft(info)
     scheduleSave(500);
   }
   else documentConflict(info, 'Your text of ' + new Date(draft.time).toLocaleString() + ' was never saved, and the file was changed since.');
+  takeDraft(draft);
 }
 
 // Drafts of files that are not open (the page was closed, the connection dropped): stored now, unless the file changed
@@ -2165,26 +2250,30 @@ let draftsReported = [];
 function storeDrafts()
 {
   if (storingDrafts || !window.aetherUser) return;
-  const waiting = draftUrls().filter(function(url) { return url !== currentFileUrl && !leftDocs[url]; });
+  const waiting = draftKeys().filter(function(key) { return draftUrlOf(key) !== currentFileUrl && !leftDocs[draftUrlOf(key)]; });
   storingDrafts = true;
   const next = function()
   {
-    const url = waiting.shift();
-    const draft = url ? readDraft(url) : null;
-    if (!url)
+    const key = waiting.shift();
+    if (!key)
     {
       storingDrafts = false;
       return;
     }
+    const url = draftUrlOf(key), draft = draftAt(key);
     // A moment ago: another tab is typing it and saves it itself
     if (!draft || draft.conflict || Date.now() - draft.time < 10000) return next();
-    const body = 'client=' + aiClientId + '&charset=' + encodeURIComponent(draft.charset) + '&baselen=' + draft.baseLen + '&basehash=' + draft.baseHash + (draft.version ? '&version=' + encodeURIComponent(draft.version) : '') + '&content=' + encodeURIComponent(draft.raw);
+    const body = 'draft=1&client=' + aiClientId + '&charset=' + encodeURIComponent(draft.charset) + '&baselen=' + draft.baseLen + '&basehash=' + draft.baseHash + (draft.version ? '&version=' + encodeURIComponent(draft.version) : '') + '&content=' + encodeURIComponent(draft.raw);
     fetch('/save/' + encodePath(url) + '?ajaxcall=1', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body }).then(function(r) { return r.text(); }).then(function(xml)
     {
       const result = /<result>(\w+)<\/result>/.exec(xml);
-      if (result && result[1] === 'ok')
+      const now = draftAt(key);
+      // The tab it belongs to has gone on typing: what it keeps now is another text
+      if (now && now.time !== draft.time) return next();
+      if (result && result[1] === 'stored') dropDraftAt(key);
+      else if (result && result[1] === 'ok')
       {
-        dropDraft(url);
+        dropDraftAt(key);
         showNotification('Saved your last changes to ' + pathName(url) + '.', 5000);
       }
       else if (result && draftsReported.indexOf(url) < 0)
@@ -2267,7 +2356,8 @@ function logout()
 {
   const leave = function()
   {
-    draftUrls().forEach(dropDraft);
+    draftUrls().forEach(function(url) { dropDraft(url, true); });
+    wsOutbox = [];
     openDoc = null;
     clearSessionState();
     makeRequest('logout', '', false);
@@ -2507,7 +2597,7 @@ function askDelete(li)
 {
   const itemPath = li.dataset.url;
   const itemName = li.getAttribute('title') || pathName(itemPath);
-  showConfirm('Delete "' + itemName + '"?' + deletionNote(itemPath), function() { deletedHere.push(itemPath); treeOperation('deleteitem/' + encodePath(itemPath), '', 'Deleting ' + itemName + '…', [li]); }, 'Delete');
+  showConfirm('Delete "' + itemName + '"?' + deletionNote(itemPath), function() { deletingHere([itemPath]); treeOperation('deleteitem/' + encodePath(itemPath), '', 'Deleting ' + itemName + '…', [li]); }, 'Delete');
 }
 
 function closeItemMenu() {
@@ -2958,7 +3048,7 @@ function showView(view) {
     if (editor) {
       setTimeout(() => {
         editor.refresh();
-        editor.focus();
+        if (calmTurn !== openTurn) editor.focus();
       }, 10);
     }
     const editorPane = document.getElementById('pane-editor');
@@ -3543,12 +3633,16 @@ function clearAllSessions()
 
 function wsSend(message)
 {
-  if (ws && ws.readyState === 1) ws.send(message);
+  const open = ws && ws.readyState === 1;
+  if (open && wsUser) ws.send(message);
   else
   {
-    // Kept and sent after the reconnect (phones drop the socket whenever the tab is backgrounded)
-    if (wsOutbox.length < 50) wsOutbox.push(message);
-    if (wsOutbox.length === 1) showNotification("Offline — your message will be sent when the connection is back.");
+    // Kept and sent after the reconnect (phones drop the socket whenever the tab is backgrounded), or when the same
+    // user has signed in again
+    if (wsOutbox.length < 50) wsOutbox.push({ user: window.aetherUser, text: message });
+    if (wsUser === '') showNotification('You are signed out. Your message will be sent when you have signed in again.');
+    else if (!open && wsOutbox.length === 1) showNotification("Offline — your message will be sent when the connection is back.");
+    if (open) return false;
     wsFailCount = 0;
     webConnect();
   }
@@ -3556,8 +3650,8 @@ function wsSend(message)
 }
 
 // ===== Agent runs: cursors, reconnect, steering, cross-device approvals =====
-let wsOutbox = [];
-let wsInFlight = [];
+let wsOutbox = [];        // { user, text }: sent only for the user who wrote it
+let wsUser = null;        // whose connection this is, as the server has said: '' nobody's, null not known yet
 let runCursors = {};      // runId -> last applied event seq (replay de-duplication)
 let runList = [];         // run summaries of this user (all devices)
 let viewedRun = null;     // summary of the run working on the chat shown here
@@ -3577,10 +3671,18 @@ function sendHello()
 {
   if (!ws || ws.readyState !== 1) return;
   ws.send(JSON.stringify({ type: 'hello', clientId: aiClientId, visible: !document.hidden, cursors: runCursors }));
-  // Kept until the socket is known to be good: one the server turns away (see wakeWsSession) processes none of them
-  wsInFlight = wsOutbox.slice();
-  while (wsOutbox.length > 0) ws.send(wsOutbox.shift());
   sendTreeWatch(true);
+}
+
+// The server's answer to hello. Not before it is anything of the user sent: the login may have ended meanwhile, and the
+// next one may be somebody else's
+function onWsWelcome(user)
+{
+  wsUser = user || '';
+  if (!wsUser) return;
+  const waiting = wsOutbox;
+  wsOutbox = [];
+  waiting.forEach(function(m) { if (m.user === wsUser) ws.send(m.text); });
 }
 
 function startWsKeepalive()
@@ -3603,10 +3705,24 @@ window.addEventListener('online', function() {
   webConnect();
 });
 
-function runRef(obj)
+// An answer names the question it belongs to, as it came with the card. asked: the question or its card's dataset
+function answerTo(asked, obj)
 {
-  if (window.pendingRunId) obj.runId = window.pendingRunId;
+  if (asked && asked.runId) obj.runId = asked.runId;
+  if (asked && asked.requestId) obj.requestId = asked.requestId;
   return obj;
+}
+
+// The buttons of a question that has just appeared do nothing yet: the second half of a double click, or a click meant
+// for what was there before, would answer what nobody has read
+const QUESTION_HOLD_MS = 700;
+
+function holdButtons(box)
+{
+  const buttons = box.querySelectorAll('button');
+  for (let i = 0; i < buttons.length; i++) buttons[i].disabled = true;
+  clearTimeout(box.holdTimer);
+  box.holdTimer = setTimeout(function() { for (let i = 0; i < buttons.length; i++) buttons[i].disabled = false; }, QUESTION_HOLD_MS);
 }
 
 function isActiveRunState(state)
@@ -3936,6 +4052,7 @@ function showDecisionCard(data)
   block.appendChild(header);
   block.appendChild(body);
   block.appendChild(actions);
+  holdButtons(actions);
   historyEl.appendChild(block);
   scrollToBottomIfWatching(historyEl);
 }
@@ -3953,7 +4070,7 @@ function freezeDecision(block, label)
 // Another device (or this one) answered: close every card still waiting for that answer
 function onApprovalResolved(data)
 {
-  if (data.requestId)
+  if (data.requestId && !data.kind)
   {
     var blocks = document.querySelectorAll('.decision-block[data-request-id="' + data.requestId + '"]');
     for (var i = 0; i < blocks.length; i++) if (blocks[i].querySelector('.question-actions')) freezeDecision(blocks[i], data.stopped ? '⏹️ Stopped' : '✅ Answered');
@@ -4661,7 +4778,6 @@ function onAIWsMessage(event)
     if (data.seq <= (runCursors[data.runId] || 0)) return;
     runCursors[data.runId] = data.seq;
   }
-  if (data.runId && (data.type === 'permission_request' || data.type === 'user_question')) window.pendingRunId = data.runId;
   if (data.type === 'run_list')
   {
     runList = data.runs || [];
@@ -4679,6 +4795,7 @@ function onAIWsMessage(event)
     treeApplyChanges(data.changes);
     return;
   }
+  if (data.type === 'welcome') { onWsWelcome(data.user); return; }
   if (data.type === 'file_changed' || data.type === 'file_moved' || data.type === 'file_deleted') { documentNews(data); return; }
   if (data.type === 'view_state')
   {
@@ -4739,8 +4856,15 @@ function onAIWsMessage(event)
     }
   } else if (data.type === 'plaintext')
   {
-    // Stream content directly into the editor at end of document (never into a hidden editor behind an image)
-    if (editor && openDoc && !pendingEditReview)
+    // Stream content directly into the editor at end of document (never into a hidden editor behind an image), and only
+    // into the file it was asked for: when the user has gone on to another one, it goes into the chat
+    if (typeof data.file === 'string' && !(openDoc && (openDoc.url === data.file || (openDoc.before || []).indexOf(data.file) >= 0)))
+    {
+      if (strayText !== data.runId) showNotification('You have opened another file: the text of the AI goes on in the chat.', 8000);
+      strayText = data.runId;
+      appendToLastMessage(data.content, null, null);
+    }
+    else if (editor && openDoc && !pendingEditReview)
     {
       editor.operation(function() {
         // Place cursor at end of document
@@ -4824,7 +4948,7 @@ function onAIWsMessage(event)
     removeToolProgress();
     appendToolResult(data.tool, data.result, !!data.error, data.sub);
     if (!data.error && (data.tool === 'writeFile' || data.tool === 'createFile' || data.tool === 'deleteFile' || data.tool === 'mkdir' || data.tool === 'renameFile' || data.tool === 'moveFile' || data.tool === 'copyFile')) refreshTreeExplorer();
-    if (!data.error && data.path && !pendingEditReview && (data.tool === 'writeFile' || data.tool === 'createFile')) openFileInEditor(data.path);
+    if (!data.error && data.path && !pendingEditReview && (data.tool === 'writeFile' || data.tool === 'createFile')) openFileOfAi(data.path);
   } else if (data.type === 'todo_update')
   {
     renderTodoList(data.todos);
@@ -4977,11 +5101,12 @@ function onImageDone(data)
     if (data.layer && !imgDoc.layers.some(function(l) { return l.id === data.layer.id; }))
     {
       imgDoc.layers.push(data.layer);
+      delete imgMarks[imgUrl]; // what the file holds now is not known here to the letter
       imgSelectedId = data.layer.id;
       loadLayerImages(function() { renderImageCanvas(); renderLayerPanel(); });
     }
   }
-  else if (!data.imagePath) openFileInEditor(data.path);
+  else if (!data.imagePath) openFileOfAi(data.path);
 }
 
 // Image settings from the chat pane, sent with every message of an image agent
@@ -5144,6 +5269,19 @@ function removeToolProgress()
 function openFileInEditor(fullPath)
 {
   openFile(fullPath);
+}
+
+// A file the AI has made. Not while the user types into another one: the rest of their sentence would land in it
+function openFileOfAi(path)
+{
+  if (path === currentFileUrl) return;
+  if (isTyping() || pendingEditReview)
+  {
+    showNotification('The AI has made ' + pathName(path) + '.', 6000);
+    return;
+  }
+  calmTurn = openTurn + 1;
+  openFile(path);
 }
 
 // A file just made in the explorer
@@ -5787,7 +5925,7 @@ function sendChatMessage(message, commandId, commandLabel, pictures)
   // The server composes the canvas from the saved layer file: an unsaved move must land before the request
   if (imgSaveTimer || imgSaving)
   {
-    flushImageSave(function() { sendChatMessage(message, commandId, commandLabel); });
+    flushImageSave(function() { sendChatMessage(message, commandId, commandLabel, pictures); });
     return;
   }
   variantsRendered = false;
@@ -5837,7 +5975,8 @@ function sendChatMessage(message, commandId, commandLabel, pictures)
     model_id: modelId,
     thinking_mode: thinkingMode,
     context_files: getSelectedContextFiles(),
-    selected_text: selectedText
+    selected_text: selectedText,
+    open_file: openDoc ? openDoc.url : ''
   };
   if (pictures && pictures.length) payload.pictures = pictures;
   if (pendingTerminalOutput) payload.terminal_output = pendingTerminalOutput;
@@ -5925,9 +6064,11 @@ function setAiWorking(working)
   growChatInput(); // the hint in the empty box differs in length
 }
 
+let permissionAsked = null; // the question the permission window shows
+
 function respondPermission(granted, always)
 {
-  var response = runRef({ type: 'permission_response', granted: granted });
+  var response = answerTo(permissionAsked, { type: 'permission_response', granted: granted });
   if (granted && always) response.always = true;
   var reasonInput = document.getElementById('permission-reason');
   if (!granted && reasonInput && reasonInput.value.trim()) response.reason = reasonInput.value.trim();
@@ -5944,30 +6085,42 @@ function showPermissionModal(data)
   const msg = document.getElementById('permission-msg');
   if (modal && details && msg)
   {
+    permissionAsked = data;
     msg.textContent = (data.message || ('The AI agent wants to use tool: ' + data.tool)) + (data.sub ? ' (sub-agent)' : '');
     var alwaysBtn = document.getElementById('permission-always-btn');
     if (alwaysBtn) alwaysBtn.classList.toggle('hidden', !data.canAlways);
     var explainLine = data.args && data.args.explain ? 'Why: ' + data.args.explain + '\n\n' : '';
     details.textContent = explainLine + JSON.stringify(data.args, null, 2);
+    // A reason that was typed for the question before is not meant for this one
+    var reasonInput = document.getElementById('permission-reason');
+    if (reasonInput) reasonInput.value = '';
+    holdButtons(modal);
     modal.classList.remove('hidden');
   }
 }
 
 let pendingEditReview = null;
+let strayText = null; // the run whose text goes into the chat, because its file is not open any more
 
 // Mirrors AITools.ensureFullPath so client and server resolve tool paths identically
 function resolveToolPath(p)
 {
   if (!p) return null;
   var wd = window.workingDir;
-  if (!wd) return p;
-  if (p === wd || p.indexOf(wd + '/') === 0) return p;
-  var clean = p.trim().replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\.\./g, '').replace(/^\/+/, '');
-  var lastSlash = wd.lastIndexOf('/');
-  var wdName = lastSlash === -1 ? wd : wd.substring(lastSlash + 1);
-  if (clean.indexOf(wdName + '/') === 0) clean = clean.substring(wdName.length + 1);
-  else if (clean === wdName) clean = '';
-  return wd + (clean === '' ? '' : '/' + clean);
+  var clean = function(path) { return path.split('/').filter(function(part) { return part !== '' && part !== '.' && part !== '..'; }).join('/'); };
+  if (p.indexOf('\\') >= 0 && p.split(/[\/\\]/).indexOf('..') >= 0) p = p.replace(/\\/g, '/');
+  if ((window.storageNames || []).indexOf(p.split('/')[0]) >= 0) return clean(p);
+  if (!wd || p === wd) return p;
+  var tail;
+  if (p.indexOf(wd + '/') === 0) tail = clean(p.substring(wd.length));
+  else
+  {
+    var wdName = pathName(wd);
+    tail = clean(p.trim().replace(/\\/g, '/'));
+    if (tail.indexOf(wdName + '/') === 0) tail = tail.substring(wdName.length + 1);
+    else if (tail === wdName) tail = '';
+  }
+  return wd + (tail ? '/' + tail : '');
 }
 
 // Inline diff review for AI file edits; returns false to fall back to the JSON permission modal
@@ -6003,16 +6156,30 @@ function tryEditReview(data)
   {
     if (!openDoc) return false;
     // Flush pending edits first so the server patches the same content we preview
-    autoSave(function(stored) { if (!stored || !applyEditPreview(data, edits, newContent)) showChatPatchApproval(data); });
+    var settle = function(tries)
+    {
+      autoSave(function(stored)
+      {
+        var here = stored && openDoc && openDoc.url === fullPath;
+        // Typed while that was saved: once more, or the server would patch a text without those words
+        if (here && documentChanged() && tries > 0) return settle(tries - 1);
+        if (!here || documentChanged() || !applyEditPreview(data, edits, newContent)) showChatPatchApproval(data);
+      });
+    };
+    settle(5);
     return true;
   }
 
+  // Another file would take the place of the one the user is typing in
+  if (isTyping()) return false;
+
   // Target file is not open: load it through the normal read flow, then preview
+  calmTurn = openTurn + 1;
   openFile(fullPath, null, function(loaded)
   {
     if (!loaded) return showChatPatchApproval(data);
     showView('editor');
-    if (!applyEditPreview(data, edits, newContent)) showChatPatchApproval(data);
+    if (!openDoc || openDoc.url !== fullPath || documentChanged() || !applyEditPreview(data, edits, newContent)) showChatPatchApproval(data);
   });
   return true;
 }
@@ -6028,12 +6195,14 @@ function showChatPatchApproval(data)
   var block = document.createElement('div');
   block.className = 'msg ai patch-block';
   if (data.canAlways) block.dataset.canAlways = '1';
+  if (data.runId) block.dataset.runId = data.runId;
+  if (data.requestId) block.dataset.requestId = data.requestId;
   // Full-content proposals show at natural height (the chat log scrolls); patchFile keeps the capped diff area
   if (data.tool === 'createFile' || data.tool === 'writeFile') block.classList.add('patch-full');
 
   var header = document.createElement('div');
   header.className = 'patch-header';
-  header.textContent = (data.sub ? '↳ (sub-agent) ' : '') + (data.message || ('🩹 ' + data.tool)) + (args.path ? ' — ' + args.path : '');
+  header.textContent = (data.sub ? '↳ (sub-agent) ' : '') + (data.message || ('🩹 ' + data.tool)) + (data.fullpath || args.path ? ' — ' + (data.fullpath || args.path) : '');
   block.appendChild(header);
 
   // The AI's explanation of what this change is for and how it relates to the plan
@@ -6048,8 +6217,10 @@ function showChatPatchApproval(data)
   var content = document.createElement('div');
   content.className = 'patch-content';
   var edits = [];
-  if (args.edits && args.edits.length) edits = args.edits;
-  else if (typeof args.old_text === 'string') edits = [{ old_text: args.old_text, new_text: args.new_text }];
+  // What the tool will use, and nothing else: replacements beside the content of a new file would only hide that
+  var whole = data.tool === 'createFile' || data.tool === 'writeFile';
+  if (!whole && args.edits && args.edits.length) edits = args.edits;
+  else if (!whole && typeof args.old_text === 'string') edits = [{ old_text: args.old_text, new_text: args.new_text }];
   for (var i = 0; i < edits.length; i++)
   {
     if (edits[i] && typeof edits[i].old_text === 'string' && edits[i].old_text !== '')
@@ -6135,6 +6306,7 @@ function buildPatchActions(actions, block)
     actions.appendChild(always);
   }
   actions.appendChild(reject);
+  holdButtons(actions);
 }
 
 function resolveChatPatch(block, granted, reason, always)
@@ -6143,7 +6315,7 @@ function resolveChatPatch(block, granted, reason, always)
   if (actions) actions.remove();
   var header = block.querySelector('.patch-header');
   if (header) header.textContent = (granted ? '✅ Approved — ' : '❌ Rejected — ') + header.textContent;
-  var response = runRef({ type: 'permission_response', granted: granted });
+  var response = answerTo(block.dataset, { type: 'permission_response', granted: granted });
   if (!granted && reason) response.reason = reason;
   if (granted && always) response.always = true;
   wsSend(JSON.stringify(response));
@@ -6158,6 +6330,8 @@ function showUserQuestions(data)
 
   var block = document.createElement('div');
   block.className = 'msg ai question-block';
+  if (data.runId) block.dataset.runId = data.runId;
+  if (data.requestId) block.dataset.requestId = data.requestId;
 
   var header = document.createElement('div');
   header.className = 'question-header';
@@ -6227,6 +6401,7 @@ function showUserQuestions(data)
   send.textContent = 'Send Answers';
   send.onclick = function() { resolveUserQuestions(block); };
   actions.appendChild(send);
+  holdButtons(actions);
   block.appendChild(actions);
 
   historyEl.appendChild(block);
@@ -6259,7 +6434,7 @@ function resolveUserQuestions(block)
   var header = block.querySelector('.question-header');
   if (header) header.textContent = '✅ Answered';
 
-  wsSend(JSON.stringify(runRef({ type: 'question_response', answers: answers })));
+  wsSend(JSON.stringify(answerTo(block.dataset, { type: 'question_response', answers: answers })));
 }
 
 function applyEditPreview(data, edits, wholeNewContent)
@@ -6351,6 +6526,7 @@ function showReviewBar(data)
   }
   bar.appendChild(approve);
   bar.appendChild(reject);
+  holdButtons(bar);
 }
 
 // Ask why the patch is rejected; the reason is fed back to the LLM as the tool result
@@ -6416,7 +6592,7 @@ function resolveEditReview(granted, skipResponse, reason)
   }
   if (!skipResponse)
   {
-    var response = runRef({ type: 'permission_response', granted: granted });
+    var response = answerTo(r.data, { type: 'permission_response', granted: granted });
     if (!granted && reason) response.reason = reason;
     wsSend(JSON.stringify(response));
   }
@@ -7192,6 +7368,9 @@ let imgDrag = null;
 let imgSaveTimer = null;
 let imgSaving = false;
 let imgSaveWaiters = [];
+let imgSaveQueue = []; // { url, doc }
+let imgSavingUrl = null;
+let imgMarks = {};     // by picture: length and hash of its layer file as this page knows it, '' for none
 let imgViewerReady = false;
 let imgChecker = null;
 // 'view': one finger or the mouse pans the picture; 'edit': it moves, scales and rotates layers.
@@ -7201,9 +7380,20 @@ let imgPointers = {};
 let imgPinch = null;
 let imgLastTap = null;
 
+// ".." is resolved here and never above the storage. Left to the browser, "/image/a/../../tree/b" would be another command:
+// a picture whose layers name such a file could change the folder the AI works in
 function encodePath(path)
 {
-  return path.split('/').map(encodeURIComponent).join('/');
+  const parts = [];
+  path.split('/').forEach(function(part)
+  {
+    if (part === '..')
+    {
+      if (parts.length > 1) parts.pop();
+    }
+    else if (part !== '.') parts.push(encodeURIComponent(part));
+  });
+  return parts.join('/');
 }
 
 function imageUrlFor(path)
@@ -7256,14 +7446,21 @@ function selectedLayer()
 }
 
 // Called by read.jsp when the opened file is an image; the buffer holds its layer file, or nothing
-function openImageViewer()
+function openImageViewer(url)
 {
-  if (!isImageFile(currentFileUrl)) return; // the user has gone on to another file
-  ensureImageViewer();
   const buffer = document.getElementById('file-content-buffer');
   const raw = buffer ? buffer.value : '';
   if (buffer) buffer.value = '';
+  if (url !== currentFileUrl) return; // the user has gone on to another file
+  // Its last change is still on the way: what has been read here may be from before that
+  if (imgSaving && imgSavingUrl === url)
+  {
+    flushImageSave(function() { if (url === currentFileUrl) openFile(url); });
+    return;
+  }
+  ensureImageViewer();
   const openedFor = currentFileUrl;
+  imgMarks[url] = raw ? imageMark(raw) : '';
   imgUrl = openedFor;
   imgCache = {};
   imgSelectedId = null;
@@ -7876,26 +8073,29 @@ function mergeLayers()
   }, 'image/png');
 }
 
-// Multipart upload to the imagesave command; the callback receives true on success
-function uploadBytes(path, blob, filename, callback)
+// Multipart upload to the imagesave command; the callback receives true on success, and the server's word for it.
+// mark: only when the file still is what this names (imageMark)
+function uploadBytes(path, blob, filename, callback, mark)
 {
   const form = new FormData();
   form.append('ajaxcall', '1');
+  if (typeof mark === 'string') form.append('mark', mark);
   form.append('file', blob, filename);
   const xhr = new XMLHttpRequest();
   xhr.open('POST', '/imagesave/' + encodePath(path) + '?ajaxcall=1', true);
   xhr.onreadystatechange = function()
   {
     if (xhr.readyState !== 4) return;
-    let ok = false;
+    let ok = false, result = '';
     try
     {
       const r = xhr.responseXML.getElementsByTagName('result');
-      ok = r.length > 0 && r.item(0).textContent === 'ok';
+      if (r.length > 0) result = r.item(0).textContent;
+      ok = result === 'ok';
     } catch (e) {}
     if (xhr.status === 200 && xhr.responseXML) alertContents(xhr);
     else showNotification('Upload failed (' + xhr.status + ')');
-    if (typeof callback === 'function') callback(ok);
+    if (typeof callback === 'function') callback(ok, result);
   };
   xhr.send(form);
 }
@@ -7929,23 +8129,55 @@ function flushImageSave(callback)
 function saveImageDoc(callback)
 {
   if (typeof callback === 'function') imgSaveWaiters.push(callback);
-  if (!imgDoc || !imgUrl)
+  if (imgDoc && imgUrl)
+  {
+    // One after the other: of two on the way at the same time the older one could arrive last
+    imgSaveQueue = imgSaveQueue.filter(function(q) { return q.url !== imgUrl; });
+    imgSaveQueue.push({ url: imgUrl, doc: imgDoc });
+  }
+  if (!imgSaving) nextImageSave();
+}
+
+function imageMark(text)
+{
+  return text.length + ':' + fnv1aHash(text);
+}
+
+function nextImageSave()
+{
+  const next = imgSaveQueue.shift();
+  imgSaving = !!next;
+  imgSavingUrl = next ? next.url : null;
+  if (!next)
   {
     drainImageWaiters();
     return;
   }
-  const url = imgUrl;
-  const doc = imgDoc;
-  imgSaving = true;
-  setSaveStatus('saving');
-  ensureServerReadable(doc, url, function()
+  const url = next.url;
+  if (imgUrl === url) setSaveStatus('saving');
+  ensureServerReadable(next.doc, url, function()
   {
-    uploadBytes(url + '.layers.json', new Blob([JSON.stringify(doc)], { type: 'application/json' }), 'layers.json', function(ok)
+    const text = JSON.stringify(next.doc);
+    uploadBytes(url + '.layers.json', new Blob([text], { type: 'application/json' }), 'layers.json', function(ok, result)
     {
-      imgSaving = false;
-      if (imgUrl === url) setSaveStatus(ok ? 'saved' : 'unsaved');
-      drainImageWaiters();
-    });
+      if (ok) imgMarks[url] = imageMark(text);
+      if (result === 'changed')
+      {
+        // Another tab or device has changed the layers: they are shown, or the two would take turns undoing each other
+        showNotification('The layers of ' + pathName(url) + ' were changed somewhere else and are shown as they are now. Your last change is not in them.', 12000);
+        imgSaveQueue = imgSaveQueue.filter(function(q) { return q.url !== url; });
+        if (imgSaveTimer && imgUrl === url)
+        {
+          clearTimeout(imgSaveTimer);
+          imgSaveTimer = null;
+        }
+        nextImageSave();
+        if (currentFileUrl === url) openFile(url);
+        return;
+      }
+      if (imgUrl === url && !imgSaveTimer && !imgSaveQueue.length) setSaveStatus(ok ? 'saved' : 'unsaved');
+      nextImageSave();
+    }, imgMarks[url]);
   });
 }
 
@@ -8000,9 +8232,9 @@ function clearFilenameLoading()
 // ----- Video -----
 let videoUrl = null;
 
-function openVideoViewer()
+function openVideoViewer(url)
 {
-  if (!isVideoFile(currentFileUrl)) return; // the user has gone on to another file
+  if (url !== currentFileUrl) return; // the user has gone on to another file
   clearFilenameLoading();
   const player = document.getElementById('video-player');
   const info = document.getElementById('video-info');
@@ -8065,9 +8297,9 @@ let audioUrl = null;
 let audioPeaks = null;      // [min, max] per slice of the recording, null while loading or without a waveform
 let audioWaveFrame = null;
 
-function openAudioViewer()
+function openAudioViewer(url)
 {
-  if (!isAudioFile(currentFileUrl)) return; // the user has gone on to another file
+  if (url !== currentFileUrl) return; // the user has gone on to another file
   clearFilenameLoading();
   const player = document.getElementById('audio-player');
   const info = document.getElementById('audio-info');
@@ -8341,9 +8573,9 @@ function disposeModel()
   m3.stats = null;
 }
 
-function openModelViewer()
+function openModelViewer(url)
 {
-  if (!is3dFile(currentFileUrl)) return; // the user has gone on to another file
+  if (url !== currentFileUrl) return; // the user has gone on to another file
   clearFilenameLoading();
   showView('model');
   const info = document.getElementById('model-info');
@@ -8665,7 +8897,7 @@ function onMediaDone(data)
 {
   appendMediaResult(data.kind, data.path, null, data.model, data.text);
   refreshTreeExplorer();
-  openFileInEditor(data.path);
+  openFileOfAi(data.path);
 }
 
 // ----- Settings of the video / 3D model, generated from the parameter list the model publishes -----
@@ -9251,6 +9483,29 @@ function markdownSlug(text)
   return text.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-');
 }
 
+// Documents whose pictures from other sites the user has asked for, until the page is loaded again
+let foreignMediaShown = {};
+
+// Loading a picture tells its server who reads this, and its address can carry more: a text an AI was talked into could
+// send out what it has read. So it waits for a click
+function markdownForeignNote(el, url)
+{
+  const doc = el.ownerDocument;
+  const media = el.localName === 'source' ? el.parentNode : el;
+  if (!media.parentNode) return;
+  const button = doc.createElement('button');
+  button.setAttribute('type', 'button');
+  button.className = 'md-foreign';
+  button.setAttribute('title', url);
+  let host = url;
+  try { host = new URL(url, window.location.href).hostname; } catch (e) {}
+  button.textContent = '🖼 ' + (media.getAttribute('alt') || media.getAttribute('title') || 'Picture') + ' (from ' + host + '). Show what this document has from other sites';
+  // Inside a link the click would follow that
+  const link = media.closest('a');
+  (link || media).parentNode.insertBefore(button, link || media);
+  media.parentNode.removeChild(media);
+}
+
 function prepareMarkdownDocument(root)
 {
   Array.from(root.querySelectorAll('img')).forEach(function(img)
@@ -9284,14 +9539,15 @@ function prepareMarkdownDocument(root)
     if (src === null) return;
     const url = markdownMediaUrl(src, tag);
     el.setAttribute('data-md-src', src);
-    if (url) el.setAttribute('src', url);
+    if (url && markdownIsForeignUrl(url) && !/^data:/i.test(url.trim()) && !foreignMediaShown[currentFileUrl]) markdownForeignNote(el, url);
+    else if (url) el.setAttribute('src', url);
     else markdownMediaFailed(el);
   });
 
   Array.from(root.querySelectorAll('video[poster]')).forEach(function(video)
   {
     const url = markdownMediaUrl(video.getAttribute('poster'), 'img');
-    if (url) video.setAttribute('poster', url);
+    if (url && (foreignMediaShown[currentFileUrl] || !markdownIsForeignUrl(url) || /^data:/i.test(url.trim()))) video.setAttribute('poster', url);
     else video.removeAttribute('poster');
   });
 
@@ -9369,6 +9625,15 @@ document.addEventListener('DOMContentLoaded', function()
   }, true);
   view.addEventListener('click', function(e)
   {
+    if (e.target.classList && e.target.classList.contains('md-foreign'))
+    {
+      foreignMediaShown[currentFileUrl] = true;
+      const top = document.getElementById('markdown-container').scrollTop;
+      markdownRendered = null;
+      renderMarkdownView();
+      document.getElementById('markdown-container').scrollTop = top;
+      return;
+    }
     const link = e.target.closest ? e.target.closest('a[href]') : null;
     if (!link) return;
     const file = link.getAttribute('data-md-file');

@@ -8,7 +8,7 @@ import java.util.Comparator;
 /** Runs every public static method without parameters of the test classes. No framework: a failed check throws. */
 public class UnitTests
 {
-  private static final Class<?>[] CLASSES = { StorageTests.class, SearchTests.class, DiffTests.class, ScheduleTests.class, ApprovalTests.class, AccessTests.class, SettingsTests.class };
+  private static final Class<?>[] CLASSES = { StorageTests.class, SearchTests.class, DiffTests.class, ScheduleTests.class, ApprovalTests.class, AccessTests.class, SettingsTests.class, ToolTests.class, WebTests.class };
 
   public static void check(boolean ok, String text)
   {

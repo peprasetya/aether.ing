@@ -39,6 +39,9 @@ public class SessionTracker
   public static final String KEY_PROVIDERS = "providers";
   // In memory only: when Google is asked again, after it did not answer
   private static final String KEY_DRIVE_RETRY_AT = "driveRetryAt";
+  // In memory only: the file with the tokens is there, but could not be read. When it is tried again
+  private static final String KEY_UNREAD = "tokensNotRead";
+  private static final long UNREAD_RETRY_MILLIS = 60000;
   private static final long DRIVE_RETRY_MILLIS = 5000L;
   
 
@@ -100,6 +103,7 @@ public class SessionTracker
       jsonMap.put(issSubId, loadUserJsonData(issSubId));
       LocalMode.registerStorage(issSubId);
     }
+    if (!first) readAgain(issSubId);
     if (!connectDrive(issSubId, (String) session.getAttribute(Aether.SessionEmail)) && !first) return;
     // User settings live in the user's own Drive (aether.ing.setting.json); load them and register their providers
     ing.aether.data.UserSettings.ensureLoaded(issSubId, (String) session.getAttribute(Aether.SessionEmail));
@@ -225,7 +229,8 @@ public class SessionTracker
     Map<String, Object> userData = jsonMap.get(issSubId);
     if (userData == null) return;
     Map<String, Object> providers = (Map<String, Object>) userData.get(KEY_PROVIDERS);
-    if (providers != null) providers.remove(name);
+    Object gone = providers != null ? providers.remove(name) : null;
+    if (gone instanceof ing.aether.data.FileProvider) ((ing.aether.data.FileProvider) gone).close();
   }
 
   public static void clearProviders(String issSubId)
@@ -372,6 +377,7 @@ public class SessionTracker
     // Park live agent runs first: they flush their logs and release their user pins
     ing.aether.tools.ai.run.RunManager.shutdown();
     ing.aether.data.TreeWatcher.shutdown();
+    ing.aether.data.SshFileProvider.shutdown();
     for (Map.Entry<String,Map<String, Object>> entry:jsonMap.entrySet())
     {
       String issSubId=entry.getKey();
@@ -425,12 +431,61 @@ public class SessionTracker
    // When somebody leaves or the server stops, nobody is there to be told: that it failed stands in the log
    private static void keepUserJsonData(String issSubId,Map<String, Object> jsonObject)
    {
+     // Nothing is known of what the file holds: it stays
+     if (jsonObject.containsKey(KEY_UNREAD)&&!recover(issSubId,jsonObject))return;
      try {saveUserJsonData(issSubId,jsonObject);}catch (IOException e){}
+   }
+
+   private static void readAgain(String issSubId)
+   {
+     Map<String, Object> userData=jsonMap.get(issSubId);
+     Object at=userData==null?null:userData.get(KEY_UNREAD);
+     if (!(at instanceof Long)||(Long)at>System.currentTimeMillis())return;
+     userData.put(KEY_UNREAD,System.currentTimeMillis()+UNREAD_RETRY_MILLIS);
+     recover(issSubId,userData);
+   }
+
+   // Whether the tokens that could not be read before are there now. What was given meanwhile stays
+   @SuppressWarnings("unchecked")
+   private static boolean recover(String issSubId,Map<String, Object> userData)
+   {
+     Map<String, Object> stored=loadUserJsonData(issSubId);
+     if (stored.containsKey(KEY_UNREAD))return false;
+     userData.remove(KEY_UNREAD);
+     for (Map.Entry<String, Object> e:stored.entrySet())
+     {
+       if (userData.get(e.getKey()) instanceof Map&&e.getValue() instanceof Map)
+       {
+         Map<String, Object> both=new HashMap<>((Map<String, Object>)e.getValue());
+         both.putAll((Map<String, Object>)userData.get(e.getKey()));
+         userData.put(e.getKey(),both);
+       }else userData.putIfAbsent(e.getKey(),e.getValue());
+     }
+     return true;
+   }
+
+   // Before new tokens are stored where some lie that cannot be read: a file that is damaged for good is put aside, one
+   // that only cannot be opened now is no reason to lose it
+   private static void beforeStoring(String issSubId,Map<String, Object> userData) throws IOException
+   {
+     if (!userData.containsKey(KEY_UNREAD)||recover(issSubId,userData))return;
+     try
+     {
+       File file=new File(getFilenameForUser(issSubId)+USER_DATA_FILE_EXTENSION);
+       java.nio.file.Files.readAllBytes(file.toPath());
+       java.nio.file.Files.move(file.toPath(),new File(file.getName()+".damaged").toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+       System.out.println("WARN: a file with access tokens is damaged and was put aside as "+file.getName().substring(0,8)+"….damaged");
+       userData.remove(KEY_UNREAD);
+     }catch (NoSuchAlgorithmException|IOException e)
+     {
+       throw new IOException("the server cannot read the file with the access tokens ("+(e instanceof IOException?Aether.reason((IOException)e):e.getMessage())+")",e);
+     }
    }
 
    // The file as it is with these tokens of one kind (mcpTokens, dropboxTokens). The ones in use stay what they are
    public static void saveUserJsonData(String issSubId,Map<String, Object> jsonObject,String kind,Map<String, Object> tokens) throws IOException
    {
+     beforeStoring(issSubId,jsonObject);
      Map<String, Object> next=new HashMap<>();
      for (String key:new String[]{KEY_ACCESS_TOKEN,KEY_REFRESH_TOKEN,KEY_MCP_TOKENS,KEY_DROPBOX_TOKENS}) if (jsonObject.get(key)!=null) next.put(key,jsonObject.get(key));
      next.put(kind,tokens);
@@ -445,6 +500,7 @@ public class SessionTracker
        System.out.println("WARN: secure data management components are not initialized, user data not saved");
        throw new IOException("the server has no key to encrypt the access tokens with");
      }
+     beforeStoring(issSubId,jsonObject);
      
      // Only keep tokens for persistence as per user request
      Map<String, Object> persistentData = new HashMap<>();
@@ -509,6 +565,7 @@ public class SessionTracker
        System.out.println("WARN: secure data management components are not initialized, user data not loaded");
        return new HashMap<>();
      }
+     boolean there=false;
      try
      {
 
@@ -516,6 +573,7 @@ public class SessionTracker
        File userFile=new File(filename);
        if (userFile.exists())
        {
+         there=true;
          // readAllBytes: a single read() may return fewer bytes than the file holds
          byte[] encryptedData=java.nio.file.Files.readAllBytes(userFile.toPath());
 
@@ -542,9 +600,15 @@ public class SessionTracker
          String plainTextJson=new String(plainText,StandardCharsets.UTF_8);
 
          return (Map<String, Object>)json.parse(new JSON.ReaderSource(new StringReader(plainTextJson)));       }
-     }catch (NoSuchAlgorithmException|InvalidKeySpecException|NoSuchPaddingException|InvalidKeyException|InvalidAlgorithmParameterException|IllegalBlockSizeException|BadPaddingException|IOException e)
+     }catch (NoSuchAlgorithmException|InvalidKeySpecException|NoSuchPaddingException|InvalidKeyException|InvalidAlgorithmParameterException|IllegalBlockSizeException|BadPaddingException|IOException|RuntimeException e)
      {
        e.printStackTrace(System.out);
+     }
+     if (there)
+     {
+       Map<String, Object> unread=new HashMap<>();
+       unread.put(KEY_UNREAD,System.currentTimeMillis()+UNREAD_RETRY_MILLIS);
+       return unread;
      }
      System.out.println("No data found for user "+issSubId);
      return new HashMap<>();

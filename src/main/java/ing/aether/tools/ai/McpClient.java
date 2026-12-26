@@ -88,16 +88,22 @@ public class McpClient
     List<Map<String, Object>> out = new ArrayList<>();
     String issSubId = (String) session.getAttribute(Aether.SessionAccountID);
     if (issSubId == null) return out;
+    java.util.Set<String> known = new java.util.HashSet<>();
     for (Map<String, Object> server : UserSettings.getMcpServers(issSubId))
     {
       String name = String.valueOf(server.get("name"));
+      if (!known.add(serverPart(name)))
+      {
+        AetherWebSocket.notify(session.getId(), "MCP server \"" + name + "\" is left out: its name is too close to that of another one. Add it again under another name.");
+        continue;
+      }
       try
       {
         for (Map<String, Object> tool : tools(session, issSubId, server))
         {
           if (out.size() >= MAX_TOOLS) break;
           String function = functionName(name, String.valueOf(tool.get("name")));
-          if (function == null) continue;
+          if (function == null || !known.add(function)) continue;
           String description = tool.get("description") instanceof String ? (String) tool.get("description") : tool.get("title") instanceof String ? (String) tool.get("title") : "";
           if (description.length() > MAX_DESCRIPTION_CHARS) description = description.substring(0, MAX_DESCRIPTION_CHARS) + "…";
           Map<String, Object> parameters = tool.get("inputSchema") instanceof Map ? new HashMap<>((Map<String, Object>) tool.get("inputSchema")) : new HashMap<>();
@@ -263,8 +269,15 @@ public class McpClient
   // The name the model calls: letters, digits, "_" and "-" only, at most 64 characters (what the chat API allows)
   private static String functionName(String server, String tool)
   {
-    String function = TOOL_PREFIX + slug(server).toLowerCase(Locale.ROOT) + "__" + slug(tool);
+    String function = TOOL_PREFIX + serverPart(server) + "__" + slug(tool);
     return function.length() <= 64 ? function : null;
+  }
+
+  // The server in such a name: with no "__" of its own, so that it ends at the first one and no tool can be taken for one
+  // of another server
+  public static String serverPart(String server)
+  {
+    return slug(server).toLowerCase(Locale.ROOT).replaceAll("_{2,}", "_").replaceAll("_$", "");
   }
 
   // { the server's settings entry, the tool's real name } for a function name, or null
@@ -275,12 +288,14 @@ public class McpClient
     for (Map<String, Object> server : UserSettings.getMcpServers(issSubId))
     {
       String name = String.valueOf(server.get("name"));
-      if (!function.startsWith(TOOL_PREFIX + slug(name).toLowerCase(Locale.ROOT) + "__")) continue;
+      if (!function.startsWith(TOOL_PREFIX + serverPart(name) + "__")) continue;
       try
       {
         for (Map<String, Object> tool : tools(session, issSubId, server)) if (function.equals(functionName(name, String.valueOf(tool.get("name"))))) return new Object[] { server, tool.get("name") };
       }
       catch (Exception e) {}
+      // Only one server has this name (see toolDefinitions): when it does not answer, no other one is meant
+      return null;
     }
     return null;
   }
@@ -327,9 +342,11 @@ public class McpClient
         {
           try
           {
-            Map<String, Object> result = exchange(link, method, params, toolName, readMillis);
+            // Found out by a question that changes nothing: a tool could have run already when its server refuses
+            boolean list = "tools/list".equals(method);
+            Map<String, Object> result = exchange(link, "tools/list", list ? params : new HashMap<>(), null, LIST_MILLIS);
             link.greeted = true;
-            return result;
+            if (list) return result;
           }
           catch (McpRefused modern)
           {
@@ -338,7 +355,7 @@ public class McpClient
             link.legacy = true;
           }
         }
-        initialize(link);
+        if (!link.greeted) initialize(link);
         link.greeted = true;
       }
     }
@@ -457,11 +474,19 @@ public class McpClient
       int status;
       try
       {
+        byte[] text = json.toJSON(message).getBytes(StandardCharsets.UTF_8);
+        // With its length said, Java does not send it a second time by itself when the connection breaks off: the tool may
+        // have run
+        conn.setFixedLengthStreamingMode(text.length);
         try (OutputStream out = conn.getOutputStream())
         {
-          out.write(json.toJSON(message).getBytes(StandardCharsets.UTF_8));
+          out.write(text);
         }
         status = conn.getResponseCode();
+      }
+      catch (java.net.HttpRetryException e)
+      {
+        status = e.responseCode();
       }
       catch (java.io.IOException e)
       {
@@ -486,7 +511,7 @@ public class McpClient
       if (id < 0) return null;
 
       String type = conn.getContentType() != null ? conn.getContentType().toLowerCase(Locale.ROOT) : "";
-      try (InputStream in = conn.getInputStream())
+      try (InputStream in = new Limited(conn.getInputStream(), System.currentTimeMillis() + 5L * readMillis))
       {
         if (type.startsWith("text/event-stream")) return fromEvents(link, in, id);
         Object parsed = parse(new String(readLimited(in), StandardCharsets.UTF_8));
@@ -568,6 +593,36 @@ public class McpClient
     // An error for a request the server could not even read carries no id
     if (got == null) return message.containsKey("error") ? message : null;
     return String.valueOf(got).equals(String.valueOf(id)) ? message : null;
+  }
+
+  // No more than MAX_ANSWER_BYTES, also in one line without an end, and not for ever, also when a little comes all the time
+  private static class Limited extends java.io.FilterInputStream
+  {
+    private final long until;
+    private long left = MAX_ANSWER_BYTES;
+
+    Limited(InputStream in, long until)
+    {
+      super(in);
+      this.until = until;
+    }
+
+    @Override
+    public int read() throws java.io.IOException
+    {
+      byte[] one = new byte[1];
+      return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
+    }
+
+    @Override
+    public int read(byte[] b, int off, int len) throws java.io.IOException
+    {
+      if (System.currentTimeMillis() > until) throw new java.io.IOException("The MCP server did not come to an end; given up.");
+      int n = super.read(b, off, len);
+      left -= Math.max(n, 0);
+      if (left < 0) throw new java.io.IOException("The MCP server sent more than " + (MAX_ANSWER_BYTES / (1024 * 1024)) + " MB; given up.");
+      return n;
+    }
   }
 
   private static byte[] readLimited(InputStream in) throws Exception

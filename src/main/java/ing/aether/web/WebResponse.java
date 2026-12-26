@@ -13,6 +13,19 @@ import java.nio.charset.StandardCharsets;
 public abstract class WebResponse
 {
   private PrintWriter writer;
+  private boolean broken = false;
+
+  // The answer could not be sent to its end. Whoever closes it lets the connection break off: ended as usual, half a file
+  // would look like a whole one
+  public void breakOff()
+  {
+    broken = true;
+  }
+
+  public boolean isBroken()
+  {
+    return broken;
+  }
 
   public abstract void setStatus(int status);
   public abstract void setHeader(String name, String value);

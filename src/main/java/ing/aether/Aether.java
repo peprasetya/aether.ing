@@ -111,6 +111,13 @@ public class Aether
     data=next;
   }
 
+  // Of two who sign in to a new server at the same moment, one becomes the administrator
+  public static synchronized void saveFirstAdministrator(String email) throws IOException
+  {
+    Object[] there=getProperties(PropAdmin);
+    if (there==null || there.length==0) save(Map.of(PropAdmin,new Object[]{email}));
+  }
+
   // What the system says about a file it did not write, without the file's name
   public static String reason(IOException e)
   {

@@ -158,7 +158,8 @@ public class SettingBean extends BeanObject
 
     if (!isAdmin()) return;
 
-    try { changeSettings(); }
+    // One at a time: each change starts from the list as it is, and two would take each other's back
+    try { synchronized (Aether.class) { changeSettings(); } }
     catch (IOException e)
     {
       success=false;
@@ -184,7 +185,8 @@ public class SettingBean extends BeanObject
     if ("saveConfig".equals(action))
     {
       Map<String, Object> changes=new HashMap<>();
-      if (searchkey!=null) changes.put("SearchKey",new Object[]{searchkey});
+      // An empty field does not arrive: the key was taken out
+      changes.put("SearchKey",new Object[]{searchkey==null ? "" : searchkey.trim()});
       if (searchprovider!=null && !searchprovider.isEmpty()) changes.put("SearchProvider",new Object[]{searchprovider});
       if (internalmodel!=null && !internalmodel.isEmpty()) changes.put(Aether.PropInternalModel,new Object[]{internalmodel});
       Aether.save(changes);

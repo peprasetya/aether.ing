@@ -241,17 +241,15 @@ public class MediaWorker
       }
 
       AgentWorker.sendStatus(httpSessionId, "saving", "Downloading the " + what + "…");
-      byte[] data = download(target, endpoint + "/" + jobId + "/content");
       String contentType = job.get("content_type") != null ? job.get("content_type").toString() : "";
       String ext = video ? (contentType.contains("webm") ? "webm" : "mp4") : "glb";
 
-      AgentWorker.sendStatus(httpSessionId, "saving", "Saving " + (data.length / (1024 * 1024)) + " MB…");
       String hint = ImageWorker.slug(params.get("name") != null ? params.get("name").toString() : (prompt.isEmpty() ? (imagePath != null ? ImageWorker.nameOf(imagePath).replaceAll("\\.[^.]*$", "") : what) : prompt));
       String ts = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss").format(new Date());
       String dir = imagePath != null ? ImageWorker.dirOf(imagePath) : (String) session.getAttribute("workingDirectory");
       if (dir == null) throw new Exception("Set a working directory first: the result needs a folder to be saved in.");
       String resultPath = dir + "/ai-" + hint + "-" + ts + "." + ext;
-      ImageWorker.writeBytes(session, resultPath, data);
+      long bytes = download(session, target, endpoint + "/" + jobId + "/content", resultPath);
 
       Object seed = job.get("seed");
       Object usedParams = job.get("parameters");
@@ -260,7 +258,7 @@ public class MediaWorker
       Map<String, Object> out = new HashMap<>();
       out.put("kind", kind);
       out.put("path", resultPath);
-      out.put("bytes", data.length);
+      out.put("bytes", bytes);
       out.put("seconds", Math.round((System.currentTimeMillis() - start) / 1000.0));
       out.put("model", model);
       if (seed != null) out.put("seed", seed);
@@ -407,12 +405,26 @@ public class MediaWorker
     return parsed;
   }
 
-  private static byte[] download(LlmProviders.Target target, String path) throws Exception
+  // Into its file while it arrives: a film is larger than what one of many users may take of the memory
+  private static long download(WebSession session, LlmProviders.Target target, String path, String resultPath) throws Exception
   {
     HttpRequest.Builder b = HttpRequest.newBuilder().uri(URI.create(target.url + path)).timeout(Duration.ofMinutes(30)).GET();
     if (!target.apiKey.isEmpty()) b.header("Authorization", "Bearer " + target.apiKey);
-    HttpResponse<byte[]> response = httpClient.send(b.build(), HttpResponse.BodyHandlers.ofByteArray());
-    if (response.statusCode() != 200) throw new Exception("Download failed: HTTP " + response.statusCode());
-    return response.body();
+    HttpResponse<java.io.InputStream> response = httpClient.send(b.build(), HttpResponse.BodyHandlers.ofInputStream());
+    try (java.io.InputStream in = response.body())
+    {
+      if (response.statusCode() != 200) throw new Exception("Download failed: HTTP " + response.statusCode());
+      ing.aether.data.PathMap map = new ing.aether.data.PathMap("/save/" + resultPath, session);
+      if (map.getProvider() == null) throw new Exception("Provider not found for path: " + resultPath);
+      long bytes;
+      try (java.io.OutputStream out = map.getProvider().getOutputStream(map.getSuffix())) { bytes = in.transferTo(out); }
+      catch (Exception e)
+      {
+        // Its beginning alone would look like a result
+        try { map.getProvider().delete(map.getSuffix(), false); } catch (Exception gone) {}
+        throw e;
+      }
+      return bytes;
+    }
   }
 }

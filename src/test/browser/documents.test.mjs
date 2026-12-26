@@ -135,6 +135,7 @@ test('text survives the end of the login', async (t) =>
   await p.eval('signalLoginCheck()');
   await p.until('openDoc && editor.getValue().includes("hate to lose")');
   await p.until(saved);
+  await p.until('ws && ws.readyState === 1 && wsUser === window.aetherUser');
   check(t.disk('docs/ideas.md').includes('hate to lose'));
 });
 
@@ -207,7 +208,7 @@ test('a deleted file does not come back by itself', async (t) =>
   await pressBar(p, 'Save it again');
   await p.until(saved);
   same(t.disk('windows.txt'), 'line one\r\nline two\r\nline three\r\nx');
-  await p.eval('deletedHere.push(currentFileUrl);treeOperation("deleteitem/Projects/box/windows.txt","","Deleting",[])');
+  await p.eval('deletingHere([currentFileUrl]);treeOperation("deleteitem/Projects/box/windows.txt","","Deleting",[])');
   await p.until('currentFileUrl === null');
   await sleep(2500);
   check(!existsSync(t.path('windows.txt')));
@@ -220,8 +221,8 @@ test('an approved AI edit is one undo step', async (t) =>
   const p = await t.open('src/quick.sql');
   await p.until('ws && ws.readyState === 1 && document.getElementById("agent-select").options.length > 0');
   await p.eval('document.getElementById("agent-select").value="vibe-coders";onAgentChange();document.getElementById("chat-input").value="faster";sendChatMessage()');
-  await p.until('document.querySelector("#edit-review-bar .review-approve")');
-  await p.click('#edit-review-bar .review-approve');
+  await p.until('document.querySelector("#edit-review-bar .review-approve:not(:disabled)")');
+  await p.click('#edit-review-bar .review-approve:not(:disabled)');
   const after = before.replace('minutes < 60', 'minutes < 45 ORDER BY minutes');
   await p.until('!window.aiWorking');
   same(t.disk('src/quick.sql'), after);

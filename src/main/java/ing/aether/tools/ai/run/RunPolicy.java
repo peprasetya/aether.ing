@@ -4,6 +4,8 @@ import java.util.*;
 import java.util.regex.Pattern;
 
 import ing.aether.data.Agent;
+import ing.aether.data.FileProvider;
+import ing.aether.data.PathMap;
 import ing.aether.tools.ai.AITools;
 import ing.aether.tools.ai.AgentWorker;
 import ing.aether.web.WebSession;
@@ -31,6 +33,61 @@ public class RunPolicy
     return MUTATING.contains(tool);
   }
 
+  // The strictest answer over all places a tool touches: what it changes, where that goes to, and where links lead
+  public static String decide(WebSession session, String tool, String pathArg, Map<String, Object> args)
+  {
+    List<String> places = new ArrayList<>();
+    places.add(pathArg);
+    if (args != null && ("moveFile".equals(tool) || "copyFile".equals(tool)) && args.get("destination") instanceof String) places.add((String) args.get("destination"));
+    if (args != null && "renameFile".equals(tool) && args.get("new_name") instanceof String && pathArg != null)
+    {
+      String full = AITools.resolveFullPath(session, pathArg);
+      places.add(full.substring(0, full.lastIndexOf('/') + 1) + ((String) args.get("new_name")).trim());
+    }
+    String strictest = null;
+    for (String place : places)
+    {
+      String answer = decide(session, tool, place);
+      if (place != null && ALLOW.equals(answer) && MUTATING.contains(tool)) answer = behindLinks(session, tool, place);
+      if (rank(answer) > rank(strictest)) strictest = answer;
+    }
+    return strictest;
+  }
+
+  // What a path leads to when links are followed is what counts: a link in the project may point out of it
+  private static String behindLinks(WebSession session, String tool, String place)
+  {
+    try
+    {
+      String wd = (String) session.getAttribute("workingDirectory");
+      if (wd == null) return ALLOW;
+      PathMap project = new PathMap("x/" + wd, session), map = new PathMap("x/" + AITools.resolveFullPath(session, place), session);
+      FileProvider provider = map.getProvider();
+      if (provider == null || project.getProvider() == null) return ASK;
+      // A file that is to be made: its folder, or the next one above that is there
+      String path = map.getSuffix(), missing = "";
+      while (!path.isEmpty() && !provider.exists(path))
+      {
+        missing = path.substring(path.lastIndexOf('/') + 1) + (missing.isEmpty() ? "" : "/" + missing);
+        path = path.indexOf('/') < 0 ? "" : path.substring(0, path.lastIndexOf('/'));
+      }
+      String real = provider.realPath(path), root = project.getProvider().realPath(project.getSuffix());
+      if (real == null || root == null) return ASK;
+      if (!missing.isEmpty()) real = real.isEmpty() ? missing : real + "/" + missing;
+      if (real.equals(map.getSuffix())) return ALLOW;
+      if (!root.isEmpty() && !real.equals(root) && !real.startsWith(root + "/")) return ASK;
+      return decide(session, tool, wd + (root.isEmpty() ? "/" + real : real.substring(root.length())));
+    }
+    catch (Exception e) { return ASK; }
+  }
+
+  // git reads there which programs it starts, and the server runs git
+  private static boolean isGit(String path)
+  {
+    for (String part : path.split("/")) if (".git".equalsIgnoreCase(part.trim())) return true;
+    return false;
+  }
+
   public static String decide(WebSession session, String tool, String pathArg)
   {
     AgentRun run = RunManager.get(session.getId());
@@ -40,6 +97,7 @@ public class RunPolicy
     String ruled = agent != null ? evaluate(agent.getPolicy(), tool, relative(session, pathArg)) : null;
     if (DENY.equals(ruled)) return DENY;
     if (outside && MUTATING.contains(tool)) return ASK;
+    if (pathArg != null && MUTATING.contains(tool) && isGit(AITools.resolveFullPath(session, pathArg))) return ASK;
     if (run != null && run.alwaysAllow.contains(tool)) return ALLOW;
     if (ruled != null) return ruled;
     // A tool of an MCP server is somebody else's program: asked each time, unless the user trusts the server

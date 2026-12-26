@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { check, same, sleep, test } from './lib.mjs';
 
 const ready = 'ws && ws.readyState === 1 && document.getElementById("agent-select").options.length > 0';
@@ -28,7 +29,7 @@ for (const [device, size] of [['desktop', [1440, 900]], ['phone', [390, 780, tru
   }
   t.model.reply = (a, tools) => tools ? 'It is made.' : { tool: 'createFile', args: { path: 'plan.md', content: LONG, explain: 'the plan' } };
   await p.eval('document.getElementById("agent-select").value="vibe-coders";onAgentChange();document.getElementById("chat-input").value="make it";sendChatMessage()');
-  await p.until('document.querySelector(".patch-block .review-approve")');
+  await p.until('document.querySelector(".patch-block .review-approve:not(:disabled)")');
   await sleep(300);
   check(await p.eval(inView('document.querySelector(".patch-block .review-approve")')), 'the Approve button');
   check(await p.eval('(function(){var b=document.querySelector(".patch-actions").getBoundingClientRect();return Array.from(document.querySelectorAll(".patch-actions button")).every(x=>{var r=x.getBoundingClientRect();return r.right<=b.right+1&&r.bottom<=b.bottom+1})})()'), 'the buttons fit their card');
@@ -42,7 +43,7 @@ for (const [device, size] of [['desktop', [1440, 900]], ['phone', [390, 780, tru
 });
 
 // What the AI asks: the buttons that can be pressed now, and the state of each tool line
-const open = 'document.querySelectorAll(".patch-actions button, .question-block .question-actions button").length';
+const open = 'document.querySelectorAll(".patch-actions button:not(:disabled), .question-block .question-actions button:not(:disabled)").length';
 const lines = 'Array.from(document.querySelectorAll("#chat-history .tool-call")).map((c) => c.className.replace("msg tool-call ", "")).join()';
 const device = async (t) =>
 {
@@ -75,6 +76,45 @@ test('an approval waits on every device, also after a reload', async (t) =>
     same(await one.eval('[' + open + ', ' + lines + '].join()'), '0,done,done');
   }
   same(t.disk('one.md') + ', ' + t.disk('two.md'), 'text one, text two');
+});
+
+test('one click answers one question', async (t) =>
+{
+  // Two of each kind: the window, the card in the chat, the bar above the text, and questions in words
+  const text = (n) => ({ tool: 'patchFile', args: { path: 'src/quick.sql', edits: [{ old_text: n ? '45' : '60', new_text: n ? '30' : '45' }] } });
+  const kinds = [
+    ['#permission-modal .save-btn:last-child', (n) => ({ tool: 'deleteFile', args: { path: n ? 'menu.xml' : 'config.json' } })],
+    ['.patch-actions .review-approve', (n) => ({ tool: 'createFile', args: { path: 'made' + n + '.md', content: 'x' } })],
+    ['#edit-review-bar .review-approve', text],
+    ['.question-actions .review-approve', () => QUESTION]];
+  const p = await t.open('src/quick.sql'), state = () => [existsSync(t.path('config.json')), existsSync(t.path('menu.xml')), existsSync(t.path('made0.md')), existsSync(t.path('made1.md')), t.disk('src/quick.sql').match(/< (\d+)/)[1]].join();
+  const after = ['false,true,false,false,60', 'false,false,true,false,60', 'false,false,true,true,45', 'false,false,true,true,30'];
+  for (const [i, [button, call]] of kinds.entries())
+  {
+    const there = '(function(){var b=document.querySelector(' + JSON.stringify(button) + ');return !!b&&b.offsetHeight>0&&!b.disabled})()';
+    t.model.reply = (a, done) => done ? 'Kind ' + i + ' is done.' : [call(0), call(1)]; // the second question follows at once
+    await ask(p, 'kind ' + i, 'vibe-coders');
+    await p.until(there);
+    // Clicks at the place of the button, as fast as somebody can, until the next question has been there for a while
+    await p.eval('window.__log=[];(function(){var s=ws.send;window.__send=s;ws.send=function(d){var m=JSON.parse(d);if(/_response$/.test(m.type))window.__log.push(m.requestId);return s.call(ws,d)}})()');
+    await p.eval('(function(){var n=0,t=setInterval(function(){var b=document.querySelector(' + JSON.stringify(button) + ');if(!b||!b.offsetHeight)return;b.click();if(++n>=7)clearInterval(t)},60)})()');
+    await p.until('document.querySelector(' + JSON.stringify(button) + ') && window.__log.length === 1 && ' + there);
+    await sleep(300);
+    same(await p.eval('window.__log.length'), 1, 'answers sent, kind ' + i);
+    same(state(), after[i], 'only the first is done, kind ' + i);
+    // An answer to the question before, from a device that is late, or without any number
+    const said = 'document.getElementById("notification-container").innerText';
+    await p.eval('ws.send(JSON.stringify({type:' + (i < 3 ? '"permission_response",granted:true' : '"question_response",answers:[]') + ',requestId:window.__log[0]}));ws.send(JSON.stringify({type:' + (i < 3 ? '"permission_response",granted:true' : '"question_response",answers:[]') + '}))');
+    await p.until(said + '.includes("already answered") && ' + said + '.includes("Reload this page to answer")');
+    await sleep(300);
+    same(state(), after[i], 'the second still waits, kind ' + i);
+    check(await p.eval(there), 'and can be answered, kind ' + i);
+    if (process.env.SHOTS) await p.shot(process.env.SHOTS + '/one-click-' + i + '.png');
+    await p.eval('document.querySelector(' + JSON.stringify(button) + ').click()');
+    await p.until(idle + ' && document.getElementById("chat-history").innerText.includes("Kind ' + i + ' is done.")');
+    await p.eval('ws.send=window.__send');
+  }
+  same(state(), 'false,false,true,true,30');
 });
 
 test('a page that comes later has the chat, the answer so far and the question of a command', async (t) =>

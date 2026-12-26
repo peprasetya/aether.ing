@@ -215,6 +215,14 @@ public class LlmProviders
     return result;
   }
 
+  // Whether somebody may use this model: the page offers no others, but a message can name any
+  public static boolean isAllowed(String model,boolean isAdmin)
+  {
+    Object[] filters=isAdmin?null:Aether.getProperties(Aether.PropModelFilters);
+    if (model==null || model.isEmpty() || filters==null || filters.length==0) return true;
+    return !passing(java.util.Collections.singletonList(model),filters).isEmpty();
+  }
+
   // Admins see everything; allowed users see only models passing the configured filters
   public static List<String> listModels(boolean isAdmin)
   {
@@ -236,7 +244,11 @@ public class LlmProviders
       cacheExpires=System.currentTimeMillis()+CACHE_TTL_MS;
     }
     if (filters==null || filters.length==0) return new ArrayList<>(all);
+    return passing(all,filters);
+  }
 
+  private static List<String> passing(List<String> all,Object[] filters)
+  {
     List<Pattern> patterns=new ArrayList<>();
     for (Object f:filters)
     {

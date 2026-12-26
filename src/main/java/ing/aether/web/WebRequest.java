@@ -27,6 +27,8 @@ public abstract class WebRequest
   public static final int MAX_UPLOAD_BYTES = 101 * 1024 * 1024;
   // The largest form of somebody who is not signed in. The setup and sign-in pages send less than one of these
   public static final int MAX_STRANGER_BYTES = 64 * 1000;
+  // How long a form of somebody who is not signed in may take to arrive: byte by byte it would hold a connection for ever
+  private static final long STRANGER_MILLIS = 60 * 1000;
   // More parameters than any page of Aether sends; the rest of a request that has more is ignored
   public static final int MAX_PARAMETERS = 2000;
 
@@ -34,6 +36,7 @@ public abstract class WebRequest
   private final Map<String, Object> attributes = new HashMap<>();
   private WebResponse response;
   private WebSession session;
+  private boolean created = false;
   private boolean signedIn = false;
 
   public abstract String getMethod();
@@ -141,9 +144,11 @@ public abstract class WebRequest
     ByteArrayOutputStream out = new ByteArrayOutputStream((int) Math.max(8192, Math.min(declared, 256 * 1024)));
     byte[] buffer = new byte[16384];
     InputStream in = getInputStream();
+    long until = System.currentTimeMillis() + STRANGER_MILLIS;
     int n;
     while ((n = in.read(buffer)) > 0)
     {
+      if (!signedIn && System.currentTimeMillis() > until) throw new IOException("the form takes too long to arrive");
       if (out.size() + n > max)
       {
         if (!signedIn) skipBody();
@@ -159,8 +164,8 @@ public abstract class WebRequest
   {
     byte[] buffer = new byte[16384];
     InputStream in = getInputStream();
-    long skipped = 0;
-    for (int n; skipped < MAX_UPLOAD_BYTES && (n = in.read(buffer)) > 0; ) skipped += n;
+    long skipped = 0, until = System.currentTimeMillis() + STRANGER_MILLIS;
+    for (int n; skipped < MAX_UPLOAD_BYTES && System.currentTimeMillis() < until && (n = in.read(buffer)) > 0; ) skipped += n;
   }
 
   private static void addParameters(Map<String, List<String>> map, String encoded, int[] count)
@@ -206,8 +211,19 @@ public abstract class WebRequest
     if (session == null && create)
     {
       session = SessionStore.create();
+      created = true;
       if (response != null) response.addHeader("Set-Cookie", SessionStore.cookie(session.getId(), isSecure()));
     }
+    return session;
+  }
+
+  // Another session with a number of its own, for somebody who has just signed in
+  public WebSession newSession()
+  {
+    // This request has just brought one: nobody else can know its number
+    if (created) return session;
+    session = SessionStore.create();
+    if (response != null) response.addHeader("Set-Cookie", SessionStore.cookie(session.getId(), isSecure()));
     return session;
   }
 

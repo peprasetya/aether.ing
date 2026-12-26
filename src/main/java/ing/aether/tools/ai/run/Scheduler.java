@@ -119,7 +119,7 @@ public class Scheduler
     List<Map<String, Object>> now = new ArrayList<>();
     for (Map<String, Object> s : UserSettings.getSchedules(user))
     {
-      if (Boolean.FALSE.equals(s.get("enabled")) || !serverId().equals(s.get("server"))) continue;
+      if (Boolean.FALSE.equals(s.get("enabled")) || !serverId().equals(s.get("server")) || s.get("id") == null) continue;
       Map<String, Object> wake = null;
       String plan = s.get("days") + " " + s.get("time") + " " + s.get("zone");
       for (Map<String, Object> w : before) if (s.get("id").equals(w.get("id")) && plan.equals(w.get("plan"))) wake = w;
@@ -161,7 +161,12 @@ public class Scheduler
     {
       for (Map<String, Object> w : wakes) if (millis(w.get("next")) <= now) due.add(new HashMap<>(w));
       // Moved on at once, so a run that takes long to start is not started again at the next tick
-      for (Map<String, Object> w : wakes) if (millis(w.get("next")) <= now) w.put("next", now + RETRY_MILLIS);
+      for (Map<String, Object> w : wakes) if (millis(w.get("next")) <= now)
+      {
+        // When it was really due: the retries must end some time
+        if (millis(w.get("due")) == 0) w.put("due", w.get("next"));
+        w.put("next", now + RETRY_MILLIS);
+      }
       if (!due.isEmpty()) save();
     }
     for (Map<String, Object> w : due) RunManager.AI_EXECUTOR.submit(() -> wake(w));
@@ -184,7 +189,7 @@ public class Scheduler
       if (!UserSettings.isLoaded(user))
       {
         // Tried again in RETRY_MILLIS, but not for ever
-        if (System.currentTimeMillis() - millis(w.get("next")) > LATE_MILLIS) skip(user, id, null);
+        if (System.currentTimeMillis() - dueAt(w) > LATE_MILLIS) skip(user, id, null);
         return;
       }
       Map<String, Object> schedule = null;
@@ -194,16 +199,32 @@ public class Scheduler
         sync(user, (String) w.get("email"), (String) w.get("login"));
         return;
       }
-      if (System.currentTimeMillis() - millis(w.get("next")) <= LATE_MILLIS) run(session, user, schedule);
+      if (System.currentTimeMillis() - dueAt(w) <= LATE_MILLIS) run(session, user, schedule);
       skip(user, id, schedule);
     }
     catch (Throwable e)
     {
       System.out.println("WARN: schedule " + id + " not run: " + e);
       if (!(e instanceof Exception) || e instanceof RuntimeException) e.printStackTrace(System.out);
-      skip(user, id, null);
+      // A storage that did not answer may do so in RETRY_MILLIS; everything else will be the same then
+      if (!(e instanceof NoAnswer) || System.currentTimeMillis() - dueAt(w) > LATE_MILLIS) skip(user, id, null);
     }
     finally { SessionTracker.sessionDestroyed(session); }
+  }
+
+  private static class NoAnswer extends Exception
+  {
+    private static final long serialVersionUID = 1L;
+
+    NoAnswer(String message)
+    {
+      super(message);
+    }
+  }
+
+  private static long dueAt(Map<String, Object> w)
+  {
+    return millis(w.get("due")) > 0 ? millis(w.get("due")) : millis(w.get("next"));
   }
 
   // On to the next regular time
@@ -212,6 +233,7 @@ public class Scheduler
     for (Map<String, Object> w : wakes)
     {
       if (!user.equals(w.get("user")) || !id.equals(w.get("id"))) continue;
+      w.remove("due");
       String[] plan = String.valueOf(w.get("plan")).split(" ", 3);
       try { w.put("next", next(schedule != null ? schedule : Map.of("days", plan[0], "time", plan[1], "zone", plan[2]), System.currentTimeMillis())); }
       catch (Exception e) { w.put("next", Long.MAX_VALUE); }
@@ -236,7 +258,10 @@ public class Scheduler
     for (String stale : new String[] { "chatHistory", "todoList", "lastFilePath", "bufferedContent", "bufferedPath" }) own.removeAttribute(stale);
     own.setAttribute("workingDirectory", schedule.get("workingDir"));
     own.setAttribute("currentChatSessionId", chat);
-    if (!ing.aether.tools.ai.AITools.exists(own, (String) schedule.get("workingDir"))) throw new Exception("the project folder " + schedule.get("workingDir") + " is not there");
+    boolean there;
+    try { there = ing.aether.tools.ai.AITools.isThere(own, (String) schedule.get("workingDir")); }
+    catch (Exception e) { throw new NoAnswer(schedule.get("workingDir") + " cannot be reached now: " + e.getMessage()); }
+    if (!there) throw new Exception("the project folder " + schedule.get("workingDir") + " is not there");
     String when = new java.text.SimpleDateFormat("d MMM, HH:mm").format(new java.util.Date());
     AgentWorker.addChat(own, chat, "⏰ " + schedule.get("name") + " · " + when);
     Map<String, Object> data = new HashMap<>();

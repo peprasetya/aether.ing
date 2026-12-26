@@ -51,6 +51,9 @@ public class HttpServer
   // is dropped, or the thread (and everyone waiting to send on the same socket) would wait for as long as TCP does
   private static final long WRITE_STALL_MILLIS = 60 * 1000;
   private static final long WATCH_SECONDS = 5;
+  // A request's head, and what is left of a body nobody wants, arrive in this time or the connection is closed: byte by
+  // byte, a visitor could hold all connections for ever
+  private static final long HEAD_MILLIS = 30 * 1000;
 
   private static class StaticFile
   {
@@ -62,6 +65,10 @@ public class HttpServer
   private static class WatchedOutput extends java.io.FilterOutputStream
   {
     volatile long writingSince = 0;
+    // Since when nothing but the next request is awaited here; 0 while one is answered
+    volatile long idleSince = System.currentTimeMillis();
+    // Since when the head of a request is on its way
+    volatile long headSince = 0;
 
     WatchedOutput(OutputStream out)
     {
@@ -134,11 +141,13 @@ public class HttpServer
     listener.bind(host == null || host.isEmpty() || host.equals("*") ? new InetSocketAddress(port) : new InetSocketAddress(InetAddress.getByName(host), port), 200);
   }
 
-  // Looked up by name: the build still allows Java 11, which has no virtual threads
+  // Looked up by name: the build still allows Java 11, which has no virtual threads. Before Java 24 one that waits inside
+  // "synchronized" keeps a processor's thread to itself: a few of them, waiting for a slow storage, would stop everybody
   private static ExecutorService newExecutor()
   {
     try
     {
+      if (Runtime.version().feature() < 24) throw new ReflectiveOperationException("too early");
       return (ExecutorService) Executors.class.getMethod("newVirtualThreadPerTaskExecutor").invoke(null);
     }
     catch (ReflectiveOperationException | RuntimeException e)
@@ -173,7 +182,8 @@ public class HttpServer
       for (Map.Entry<Socket, WatchedOutput> connection : connections.entrySet())
       {
         long since = connection.getValue().writingSince;
-        if (since != 0 && now - since > WRITE_STALL_MILLIS) close(connection.getKey());
+        long head = connection.getValue().headSince;
+        if (since != 0 && now - since > WRITE_STALL_MILLIS || head != 0 && now - head > HEAD_MILLIS) close(connection.getKey());
       }
       for (Map.Entry<ServerWebSocket, Socket> socket : sockets.entrySet()) if (socket.getKey().closeOverdue(now)) close(socket.getValue());
     }
@@ -230,7 +240,7 @@ public class HttpServer
       try
       {
         Socket socket = listener.accept();
-        if (connections.size() >= MAX_CONNECTIONS)
+        if (connections.size() >= MAX_CONNECTIONS && !closeIdle())
         {
           close(socket);
           continue;
@@ -254,6 +264,24 @@ public class HttpServer
     }
   }
 
+  // All connections are taken: the one that has been waiting longest for a request makes room
+  private boolean closeIdle()
+  {
+    Socket longest = null;
+    long since = Long.MAX_VALUE;
+    for (Map.Entry<Socket, WatchedOutput> connection : connections.entrySet())
+    {
+      long idle = connection.getValue().idleSince;
+      if (idle == 0 || idle >= since) continue;
+      longest = connection.getKey();
+      since = idle;
+    }
+    if (longest == null) return false;
+    connections.remove(longest);
+    close(longest);
+    return true;
+  }
+
   // One connection: request after request until either side closes it, or it becomes a WebSocket
   private void serve(Socket socket)
   {
@@ -268,6 +296,13 @@ public class HttpServer
       {
         socket.setSoTimeout(IDLE_MILLIS);
         ServerRequest request;
+        watched.idleSince = System.currentTimeMillis();
+        in.mark(1);
+        int first = in.read();
+        in.reset();
+        watched.idleSince = 0;
+        if (first < 0) return;
+        watched.headSince = System.currentTimeMillis();
         try
         {
           request = ServerRequest.read(in, socket, out);
@@ -280,6 +315,7 @@ public class HttpServer
           refusal.complete();
           return;
         }
+        watched.headSince = 0;
         // An address that climbs ("../", however it is written): the connection is dropped without an answer
         if (request == null || Dispatcher.climbs(request.getRequestURI())) return;
         ServerResponse response = new ServerResponse(out, request);
@@ -304,7 +340,10 @@ public class HttpServer
         else answer(request, response);
         response.complete();
         // A body the browser was still waiting to be asked for (Expect) may never come: no next request on this connection
-        if (!response.keepAlive() || request.awaitsContinue() || !request.drain(DRAIN_BYTES)) return;
+        if (!response.keepAlive() || request.awaitsContinue()) return;
+        watched.headSince = System.currentTimeMillis();
+        if (!request.drain(DRAIN_BYTES)) return;
+        watched.headSince = 0;
       }
     }
     catch (SocketTimeoutException e)

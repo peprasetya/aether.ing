@@ -19,7 +19,12 @@ public class LocalBean extends BeanObject
   @Override
   protected void processData()
   {
-    if (LocalMode.opens(key)) LocalMode.login(session);
+    if (LocalMode.opens(key))
+    {
+      // Not with a session number that was in the browser before (see AuthOpenIDBean)
+      if (session.getAttribute(ing.aether.Aether.SessionAccountID) == null) session = request.newSession();
+      LocalMode.login(session);
+    }
     redirect = "/";
   }
 }

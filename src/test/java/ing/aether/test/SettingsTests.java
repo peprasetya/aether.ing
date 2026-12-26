@@ -315,6 +315,17 @@ public class SettingsTests
   }
 
   // What a crash left beside it is in nobody's way
+  // It holds the server's key and the secrets of its sign-in providers
+  public static void newSettingsAreForTheServerOnly() throws Exception
+  {
+    inFolder(folder ->
+    {
+      Path file = folder.resolve("aether.json");
+      VibedCrypto.replace(file.toFile(), bytes("{}"));
+      same(java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(file)), "rw-------", "who may read a new one");
+    });
+  }
+
   public static void theNextSaveClearsUpAfterACrash() throws Exception
   {
     inFolder(folder ->

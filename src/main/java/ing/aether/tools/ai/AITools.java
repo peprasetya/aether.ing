@@ -47,27 +47,36 @@ public class AITools
     return fallback;
   }
 
+  // "." and ".." and empty parts are left out, never followed: a path cannot climb. Names such as "a..b" stay
+  private static String clean(String path)
+  {
+    StringBuilder out = new StringBuilder();
+    for (String part : path.split("/")) if (!part.isEmpty() && !".".equals(part) && !"..".equals(part)) out.append(out.length() == 0 ? "" : "/").append(part);
+    return out.toString();
+  }
+
   private static String ensureFullPath(WebSession session, String pathStr)
   {
     if (pathStr == null || pathStr.isEmpty()) return pathStr;
+    // Part of a name on some storages, a separator on others: with it no path may climb either
+    if (pathStr.indexOf('\\') >= 0 && Arrays.asList(pathStr.split("[/\\\\]")).contains("..")) pathStr = pathStr.replace('\\', '/');
 
     // Already provider-qualified (possibly for a DIFFERENT provider than the working directory,
     // e.g. a Google Drive file open while an SSH project is active): never prefix it with the WD
     String firstSegment = pathStr.contains("/") ? pathStr.substring(0, pathStr.indexOf('/')) : pathStr;
-    if (FileProviderRegistry.getProvider(session, firstSegment) != null) return pathStr;
+    if (FileProviderRegistry.getProvider(session, firstSegment) != null) return clean(pathStr);
 
     String workingDir = (String) session.getAttribute("workingDirectory");
     if (workingDir != null)
     {
-      if (pathStr.equals(workingDir) || pathStr.startsWith(workingDir + "/")) {
-        if (!pathStr.contains("..")) return pathStr;
-        // Traversal segments below the working directory are stripped, never resolved
-        String tail = pathStr.substring(workingDir.length()).replace('\\', '/').replace("..", "").replaceAll("/+", "/").replaceAll("^/+", "");
-        String safe = workingDir + (tail.isEmpty() ? "" : "/" + tail);
-        return safe;
+      if (pathStr.equals(workingDir)) return pathStr;
+      if (pathStr.startsWith(workingDir + "/"))
+      {
+        String tail = clean(pathStr.substring(workingDir.length()));
+        return workingDir + (tail.isEmpty() ? "" : "/" + tail);
       }
 
-      String cleanPath = pathStr.trim().replace('\\', '/').replaceAll("/+", "/").replace("..", "").replaceAll("^[\\\\/]+", "");
+      String cleanPath = clean(pathStr.trim().replace('\\', '/'));
       String wdName = getWorkingDirectoryName(session, workingDir);
 
       if (cleanPath.startsWith(wdName + "/")) cleanPath = cleanPath.substring(wdName.length() + 1);
@@ -116,6 +125,28 @@ public class AITools
     TextFile file = TextFile.read(provider, subPath);
     if (file == null) throw new Exception("Not a text file: " + pathStr);
     return file.text;
+  }
+
+  // More than this of one file is not sent to the model at once: everything it was given is sent again with each step
+  public static final int MAX_SHOWN = 60000;
+
+  // A file as the model gets it: a part of a long one, and how to read on
+  public static String readFile(WebSession session, String pathStr, Integer offset, int most) throws Exception
+  {
+    PathMap path = new PathMap("/read/" + ensureFullPath(session, pathStr), session);
+    if (path.getProvider() != null && (MediaWorker.isMediaPath(pathStr) || ImageWorker.isImagePath(pathStr))) throw new Exception("Not a text file: " + pathStr);
+    return part(readFile(session, pathStr), offset, most);
+  }
+
+  public static String part(String text, Integer offset, int most)
+  {
+    int from = offset == null ? 0 : Math.max(0, Math.min(offset, text.length()));
+    if (from == 0 && text.length() <= most) return text;
+    int to = Math.min(text.length(), from + most);
+    // Whole lines, where there are any
+    int line = to < text.length() ? text.lastIndexOf('\n', to - 1) : -1;
+    if (line > from) to = line + 1;
+    return "[Characters " + from + " to " + to + " of " + text.length() + (to < text.length() ? ". For the next part call readFile again with offset " + to : "") + "]\n" + text.substring(from, to);
   }
 
   // Clean "file not found" with the containing directory's actual files, so the model can self-correct on a near-miss name
@@ -249,7 +280,7 @@ public class AITools
   public static void renameFile(WebSession session, String pathStr, String newName) throws Exception
   {
     // A rename never changes directory (that's move) — reject anything that could escape the parent
-    if (newName == null || newName.trim().isEmpty() || newName.contains("/") || newName.contains("\\") || newName.contains("..")) throw new Exception("Invalid new name: " + newName);
+    if (newName == null || newName.trim().isEmpty() || newName.contains("/") || newName.contains("\\") || newName.trim().equals("..") || newName.trim().equals(".")) throw new Exception("Invalid new name: " + newName);
     String fullPath = ensureFullPath(session, pathStr);
     PathMap path = new PathMap("/files/" + fullPath, session);
     FileProvider provider = path.getProvider();
@@ -410,36 +441,94 @@ public class AITools
     }
   }
 
+  private static final int MAX_MATCHES = 50;
+  private static final int MAX_LINE = 300;
+  private static final long MAX_SEARCHED = 1024 * 1024;
+  private static final long SEARCH_MILLIS = 60000;
+
+  // The text a pattern is tried on. Some patterns take longer than the world exists: Stop and the clock end them here
+  private static class Watched implements CharSequence
+  {
+    private final CharSequence text;
+    private final long deadline;
+    private int asked = 0;
+
+    Watched(CharSequence text, long deadline)
+    {
+      this.text = text;
+      this.deadline = deadline;
+    }
+
+    @Override public char charAt(int i)
+    {
+      if ((++asked & 1023) == 0 && (Thread.currentThread().isInterrupted() || System.currentTimeMillis() > deadline)) throw new java.util.concurrent.CancellationException();
+      return text.charAt(i);
+    }
+
+    @Override public int length() { return text.length(); }
+    @Override public CharSequence subSequence(int a, int b) { return new Watched(text.subSequence(a, b), deadline); }
+    @Override public String toString() { return text.toString(); }
+  }
+
   public static List<Map<String, Object>> grepSearch(WebSession session, String rootPath, String pattern) throws Exception
   {
-    List<String> allFiles = listAllFiles(session, rootPath);
-    List<Map<String, Object>> matches = new ArrayList<>();
-
     java.util.regex.Pattern regex = java.util.regex.Pattern.compile(pattern, java.util.regex.Pattern.CASE_INSENSITIVE);
-
-    for (String filePath : allFiles)
+    List<Map<String, Object>> matches = new ArrayList<>();
+    long deadline = System.currentTimeMillis() + SEARCH_MILLIS;
+    PathMap root = new PathMap("/tree/" + ensureFullPath(session, rootPath), session);
+    if (root.getProvider() == null) throw new Exception("Provider not found for path: " + rootPath);
+    int[] left = { MAX_WALK_ENTRIES };
+    String cut = null;
+    try { if (!grep(session, root.getProvider(), root.getLibrary(), root.getSuffix(), regex, matches, deadline, left, 0)) cut = left[0] <= 0 ? "The project has more files than are searched at once" : "There are more matches"; }
+    catch (java.util.concurrent.CancellationException e)
     {
-      if (filePath.endsWith("/") || filePath.contains("/.git/") || filePath.contains("/node_modules/")) continue;
-      
-      try {
-        String content = readFile(session, filePath);
-        String[] lines = content.split("\\r?\\n");
-        for (int i = 0; i < lines.length; i++)
-        {
-          if (regex.matcher(lines[i]).find())
-          {
-            Map<String, Object> match = new HashMap<>();
-            match.put("file", filePath);
-            match.put("line", i + 1);
-            match.put("content", lines[i].trim());
-            matches.add(match);
-          }
-        }
-      } catch (Exception e) { }
-      
-      if (matches.size() > 50) break;
+      if (Thread.currentThread().isInterrupted()) throw new InterruptedException("stopped");
+      cut = "The search took too long and was ended";
     }
+    catch (StackOverflowError e) { throw new Exception("The pattern is too complicated. Use a simpler one"); }
+    if (cut != null) matches.add(new HashMap<>(Map.of("note", cut + ": this list is not complete. Search for something more exact.")));
     return matches;
+  }
+
+  // False when it ended before everything was looked at
+  private static boolean grep(WebSession session, FileProvider provider, String library, String folder, java.util.regex.Pattern regex, List<Map<String, Object>> matches, long deadline, int[] left, int depth) throws Exception
+  {
+    if (depth > 5) return true;
+    for (FileItem item : provider.listFiles(folder))
+    {
+      if (Thread.currentThread().isInterrupted() || System.currentTimeMillis() > deadline) throw new java.util.concurrent.CancellationException();
+      if (left[0]-- <= 0) return false;
+      String name = String.valueOf(item.getName());
+      if (item.getType() == FileItem.TYPEDIRECTORY)
+      {
+        if (name.startsWith(".") || SKIP_DIRS.contains(name) || name.endsWith(".dist-info") || name.endsWith(".egg-info")) continue;
+        boolean whole;
+        try { whole = grep(session, provider, library, item.getPath(), regex, matches, deadline, left, depth + 1); }
+        catch (java.io.IOException e) { continue; }
+        if (!whole) return false;
+        continue;
+      }
+      // Films and pictures are no text, and reading one whole takes the memory of the server
+      if (item.getSize() > MAX_SEARCHED || MediaWorker.isMediaPath(name) || ImageWorker.isImagePath(name)) continue;
+      TextFile file;
+      try { file = TextFile.read(provider, item.getPath()); }
+      catch (InterruptedException e) { throw e; }
+      catch (Exception e) { continue; }
+      if (file == null) continue;
+      String[] lines = file.text.split("\\r?\\n");
+      for (int i = 0; i < lines.length; i++)
+      {
+        if (!regex.matcher(new Watched(lines[i], deadline)).find()) continue;
+        String line = lines[i].trim();
+        Map<String, Object> match = new HashMap<>();
+        match.put("file", resolveRelativePath(session, library + "/" + item.getPath()));
+        match.put("line", i + 1);
+        match.put("content", line.length() > MAX_LINE ? line.substring(0, MAX_LINE) + "…" : line);
+        matches.add(match);
+        if (matches.size() >= MAX_MATCHES) return false;
+      }
+    }
+    return true;
   }
 
   public static void ensureProjectFiles(WebSession session, String workingDir)

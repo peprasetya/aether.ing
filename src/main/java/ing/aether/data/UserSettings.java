@@ -3,6 +3,8 @@ package ing.aether.data;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 
 import ing.aether.tools.JSON;
 
@@ -24,61 +26,130 @@ public class UserSettings
   public static final String KEY_SETTINGS = "aetherSettings";
   public static final String KEY_SETTINGS_FILE_ID = "aetherSettingsFileId";
   private static final String KEY_RETRY_AT = "aetherSettingsRetryAt";
+  private static final String KEY_EMAIL = "aetherSettingsEmail";
   private static final String PROVIDER_KEY_PREFIX = "SSH ";
+  // The MD5 of the settings file as it was read or written last, as Drive names it
+  private static final String KEY_SETTINGS_VERSION = "aetherSettingsVersion";
   private static final JSON json = new JSON();
+  // One change at a time for each user. Never one lock for all: it is held while an SSH server or Google is asked
+  private static final Map<String, ReentrantLock> LOCKS = new ConcurrentHashMap<>();
+
+  private static ReentrantLock lock(String issSubId)
+  {
+    return LOCKS.computeIfAbsent(String.valueOf(issSubId), k -> new ReentrantLock());
+  }
+
+  // The settings before they are changed. Another aether server with the same Drive may have changed the file meanwhile:
+  // then its lists are the ones to change
+  private static Map<String, Object> fresh(String issSubId) throws Exception
+  {
+    Map<String, Object> userData = SessionTracker.getUserData(issSubId);
+    Map<String, Object> settings = getSettings(issSubId);
+    Drive drive = settings == null || LocalMode.isUser(issSubId) ? null : findDrive(issSubId);
+    String fileId = drive == null ? null : (String) userData.get(KEY_SETTINGS_FILE_ID);
+    if (fileId == null) return settings;
+    String meta = drive.getMetadata(fileId);
+    if (meta == null) throw new Exception("The settings could not be looked up" + (drive.getProblem() == null ? "" : ". " + drive.getProblem()));
+    Object version = parse(meta).get("md5Checksum");
+    if (version == null || version.equals(userData.get(KEY_SETTINGS_VERSION))) return settings;
+    Map<String, Object> stored = download(drive, fileId, userData);
+    // The same map: others hold it
+    settings.keySet().retainAll(stored.keySet());
+    settings.putAll(stored);
+    for (Map<String, Object> cfg : providerList(settings))
+    {
+      try { registerOne(issSubId, (String) userData.get(KEY_EMAIL), cfg, sshKey(settings)); }
+      catch (Exception e) { System.out.println("UserSettings: failed to register provider " + cfg.get("name") + ": " + e.getMessage()); }
+    }
+    return settings;
+  }
+
+  // For what counts at once, stored or not
+  private static Map<String, Object> freshest(String issSubId)
+  {
+    try { return fresh(issSubId); } catch (Exception e) { return getSettings(issSubId); }
+  }
+
+  private static Map<String, Object> download(Drive drive, String fileId, Map<String, Object> userData) throws Exception
+  {
+    byte[] content;
+    try (InputStream is = drive.download(fileId)) { content = is.readAllBytes(); }
+    Map<String, Object> settings = parse(new String(content, StandardCharsets.UTF_8));
+    normalize(settings);
+    userData.put(KEY_SETTINGS_VERSION, md5(content));
+    return settings;
+  }
+
+  private static String md5(byte[] content) throws Exception
+  {
+    StringBuilder hex = new StringBuilder();
+    for (byte b : java.security.MessageDigest.getInstance("MD5").digest(content)) hex.append(String.format("%02x", b));
+    return hex.toString();
+  }
+
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> sshKey(Map<String, Object> settings)
+  {
+    return settings.get("sshKey") instanceof Map ? (Map<String, Object>) settings.get("sshKey") : null;
+  }
 
   // Idempotent: finds (or creates) the settings file once per cache lifetime and registers its providers.
   // Called on login and on first sight of a session; failures back off for a minute instead of hammering Drive.
   @SuppressWarnings("unchecked")
-  public static synchronized void ensureLoaded(String issSubId, String email)
+  public static void ensureLoaded(String issSubId, String email)
   {
-    Map<String, Object> userData = SessionTracker.getUserData(issSubId);
-    if (userData == null) return;
-    if (userData.containsKey(KEY_SETTINGS))
-    {
-      registerProviders(issSubId, email);
-      return;
-    }
-    Object retryAt = userData.get(KEY_RETRY_AT);
-    if (retryAt instanceof Long && (Long) retryAt > System.currentTimeMillis()) return;
-
-    if (LocalMode.isUser(issSubId))
-    {
-      loadLocal(userData, issSubId, email);
-      return;
-    }
-    Drive drive = findDrive(issSubId);
-    if (drive == null) return;
-
+    ReentrantLock lock = lock(issSubId);
+    lock.lock();
     try
     {
-      String fileId = findLatestSettingsFileId(drive);
-      Map<String, Object> settings;
-      if (fileId == null)
+      Map<String, Object> userData = SessionTracker.getUserData(issSubId);
+      if (userData == null) return;
+      if (userData.containsKey(KEY_SETTINGS))
       {
-        settings = new HashMap<>();
-        settings.put("providers", new ArrayList<Map<String, Object>>());
-        String created = drive.createFileWithContent(SETTINGS_FILENAME, "application/json", "root", json.toJSON(settings).getBytes(StandardCharsets.UTF_8));
-        Map<String, Object> createdMap = parse(created);
-        fileId = (String) createdMap.get("id");
-        if (fileId == null) throw new Exception("Drive did not return an id for the new settings file");
-        System.out.println("UserSettings: created " + SETTINGS_FILENAME + " in My Drive for " + email);
+        registerProviders(issSubId, email);
+        return;
       }
-      else
+      Object retryAt = userData.get(KEY_RETRY_AT);
+      if (retryAt instanceof Long && (Long) retryAt > System.currentTimeMillis()) return;
+
+      if (LocalMode.isUser(issSubId))
       {
-        try (InputStream is = drive.download(fileId)) { settings = parse(new String(is.readAllBytes(), StandardCharsets.UTF_8)); }
-        normalize(settings);
+        loadLocal(userData, issSubId, email);
+        return;
       }
-      userData.put(KEY_SETTINGS, settings);
-      userData.put(KEY_SETTINGS_FILE_ID, fileId);
-      userData.remove(KEY_RETRY_AT);
-      registerProviders(issSubId, email);
+      Drive drive = findDrive(issSubId);
+      if (drive == null) return;
+
+      try
+      {
+        String fileId = findLatestSettingsFileId(drive);
+        Map<String, Object> settings;
+        if (fileId == null)
+        {
+          settings = new HashMap<>();
+          settings.put("providers", new ArrayList<Map<String, Object>>());
+          byte[] content = json.toJSON(settings).getBytes(StandardCharsets.UTF_8);
+          String created = drive.createFileWithContent(SETTINGS_FILENAME, "application/json", "root", content);
+          Map<String, Object> createdMap = parse(created);
+          fileId = (String) createdMap.get("id");
+          if (fileId == null) throw new Exception("Drive did not return an id for the new settings file");
+          userData.put(KEY_SETTINGS_VERSION, md5(content));
+          System.out.println("UserSettings: created " + SETTINGS_FILENAME + " in My Drive for " + email);
+        }
+        else settings = download(drive, fileId, userData);
+        userData.put(KEY_SETTINGS, settings);
+        userData.put(KEY_SETTINGS_FILE_ID, fileId);
+        if (email != null) userData.put(KEY_EMAIL, email);
+        userData.remove(KEY_RETRY_AT);
+        registerProviders(issSubId, email);
+      }
+      catch (Exception e)
+      {
+        System.out.println("UserSettings: failed to load " + SETTINGS_FILENAME + " for " + email + ": " + e.getMessage());
+        userData.put(KEY_RETRY_AT, System.currentTimeMillis() + 60000L);
+      }
     }
-    catch (Exception e)
-    {
-      System.out.println("UserSettings: failed to load " + SETTINGS_FILENAME + " for " + email + ": " + e.getMessage());
-      userData.put(KEY_RETRY_AT, System.currentTimeMillis() + 60000L);
-    }
+    finally { lock.unlock(); }
   }
 
   private static void loadLocal(Map<String, Object> userData, String issSubId, String email)
@@ -144,64 +215,82 @@ public class UserSettings
 
   // Generated once, on the first SSH server the user adds; reused for every server afterwards
   @SuppressWarnings("unchecked")
-  public static synchronized Map<String, Object> ensureKeyPair(String issSubId) throws Exception
+  public static Map<String, Object> ensureKeyPair(String issSubId) throws Exception
   {
-    Map<String, Object> settings = getSettings(issSubId);
-    if (settings == null) throw new Exception("User settings not loaded (is Google Drive reachable?)");
-    Map<String, Object> sshKey = settings.get("sshKey") instanceof Map ? (Map<String, Object>) settings.get("sshKey") : null;
-    if (sshKey != null && sshKey.get("privateKey") != null) return sshKey;
+    ReentrantLock lock = lock(issSubId);
+    lock.lock();
+    try
+    {
+      Map<String, Object> settings = fresh(issSubId);
+      if (settings == null) throw new Exception("User settings not loaded (is Google Drive reachable?)");
+      Map<String, Object> sshKey = settings.get("sshKey") instanceof Map ? (Map<String, Object>) settings.get("sshKey") : null;
+      if (sshKey != null && sshKey.get("privateKey") != null) return sshKey;
 
-    KeyPair kpair = KeyPair.genKeyPair(new JSch(), KeyPair.RSA, 3072);
-    ByteArrayOutputStream prv = new ByteArrayOutputStream();
-    kpair.writePrivateKey(prv);
-    ByteArrayOutputStream pub = new ByteArrayOutputStream();
-    kpair.writePublicKey(pub, "aether-ide");
-    kpair.dispose();
+      KeyPair kpair = KeyPair.genKeyPair(new JSch(), KeyPair.RSA, 3072);
+      ByteArrayOutputStream prv = new ByteArrayOutputStream();
+      kpair.writePrivateKey(prv);
+      ByteArrayOutputStream pub = new ByteArrayOutputStream();
+      kpair.writePublicKey(pub, "aether-ide");
+      kpair.dispose();
 
-    sshKey = new HashMap<>();
-    sshKey.put("type", "rsa");
-    sshKey.put("privateKey", prv.toString(StandardCharsets.UTF_8));
-    sshKey.put("publicKey", pub.toString(StandardCharsets.UTF_8).trim());
-    save(issSubId, "sshKey", sshKey);
-    return sshKey;
+      sshKey = new HashMap<>();
+      sshKey.put("type", "rsa");
+      sshKey.put("privateKey", prv.toString(StandardCharsets.UTF_8));
+      sshKey.put("publicKey", pub.toString(StandardCharsets.UTF_8).trim());
+      save(issSubId, "sshKey", sshKey);
+      return sshKey;
+    }
+    finally { lock.unlock(); }
   }
 
   // oneTimePassword, when given, is used ONLY to install the public key on the server and is never stored
-  public static synchronized void addProvider(String issSubId, String email, Map<String, Object> cfg, String oneTimePassword) throws Exception
+  public static void addProvider(String issSubId, String email, Map<String, Object> cfg, String oneTimePassword) throws Exception
   {
-    Map<String, Object> settings = getSettings(issSubId);
-    if (settings == null) throw new Exception("User settings not loaded (is Google Drive reachable?)");
-    Map<String, Object> sshKey = ensureKeyPair(issSubId);
-
-    if (oneTimePassword != null && !oneTimePassword.isEmpty())
+    ReentrantLock lock = lock(issSubId);
+    lock.lock();
+    try
     {
-      installPublicKey(cfg, oneTimePassword, (String) sshKey.get("publicKey"));
-      verifyKeyAuth(cfg, sshKey);
+      Map<String, Object> settings = fresh(issSubId);
+      if (settings == null) throw new Exception("User settings not loaded (is Google Drive reachable?)");
+      Map<String, Object> sshKey = ensureKeyPair(issSubId);
+
+      if (oneTimePassword != null && !oneTimePassword.isEmpty())
+      {
+        installPublicKey(cfg, oneTimePassword, (String) sshKey.get("publicKey"));
+        verifyKeyAuth(cfg, sshKey);
+      }
+
+      List<Map<String, Object>> providers = getProviders(issSubId);
+      String name = str(cfg.get("name"));
+      for (Map<String, Object> p : providers) if (name.equals(str(p.get("name"))) && "dropbox".equals(str(p.get("type")))) throw new Exception("You already have a Dropbox named \"" + name + "\"; choose another name.");
+      providers.removeIf(p -> name.equals(str(p.get("name"))));
+      providers.add(cfg);
+      save(issSubId, "providers", providers);
+
+      SessionTracker.unregisterProvider(issSubId, providerKey(name));
+      registerOne(issSubId, email, cfg, sshKey);
     }
-
-    List<Map<String, Object>> providers = getProviders(issSubId);
-    String name = str(cfg.get("name"));
-    for (Map<String, Object> p : providers) if (name.equals(str(p.get("name"))) && "dropbox".equals(str(p.get("type")))) throw new Exception("You already have a Dropbox named \"" + name + "\"; choose another name.");
-    providers.removeIf(p -> name.equals(str(p.get("name"))));
-    providers.add(cfg);
-    save(issSubId, "providers", providers);
-
-    SessionTracker.unregisterProvider(issSubId, providerKey(name));
-    registerOne(issSubId, email, cfg, sshKey);
+    finally { lock.unlock(); }
   }
 
-  public static synchronized void removeProvider(String issSubId, String name) throws Exception
+  public static void removeProvider(String issSubId, String name) throws Exception
   {
-    Map<String, Object> settings = getSettings(issSubId);
-    if (settings == null) throw new Exception("User settings not loaded");
-    List<Map<String, Object>> providers = getProviders(issSubId);
-    Map<String, Object> found = null;
-    for (Map<String, Object> p : providers) if (name.equals(str(p.get("name")))) found = p;
-    if (found == null) throw new Exception("Provider not found: " + name);
-    providers.remove(found);
-    if ("dropbox".equals(str(found.get("type")))) save(issSubId, "providers", providers, SessionTracker.KEY_DROPBOX_TOKENS, name, null);
-    else save(issSubId, "providers", providers);
-    SessionTracker.unregisterProvider(issSubId, providerKey(found));
+    ReentrantLock lock = lock(issSubId);
+    lock.lock();
+    try
+    {
+      Map<String, Object> settings = fresh(issSubId);
+      if (settings == null) throw new Exception("User settings not loaded");
+      List<Map<String, Object>> providers = getProviders(issSubId);
+      Map<String, Object> found = null;
+      for (Map<String, Object> p : providers) if (name.equals(str(p.get("name")))) found = p;
+      if (found == null) throw new Exception("Provider not found: " + name);
+      providers.remove(found);
+      if ("dropbox".equals(str(found.get("type")))) save(issSubId, "providers", providers, SessionTracker.KEY_DROPBOX_TOKENS, name, null);
+      else save(issSubId, "providers", providers);
+      SessionTracker.unregisterProvider(issSubId, providerKey(found));
+    }
+    finally { lock.unlock(); }
   }
 
   // ---------- MCP servers ({name, url, trusted}); a server's access token is not here but in the .vibed file ----------
@@ -219,24 +308,36 @@ public class UserSettings
   }
 
   // token null or empty: the server needs none (one kept from before under this name is dropped)
-  public static synchronized void addMcpServer(String issSubId, Map<String, Object> cfg, String token) throws Exception
+  public static void addMcpServer(String issSubId, Map<String, Object> cfg, String token) throws Exception
   {
-    Map<String, Object> settings = getSettings(issSubId);
-    if (settings == null) throw new Exception("User settings not loaded (is Google Drive reachable?)");
-    String name = str(cfg.get("name"));
-    List<Map<String, Object>> servers = getMcpServers(issSubId);
-    servers.removeIf(s -> name.equals(str(s.get("name"))));
-    servers.add(cfg);
-    save(issSubId, "mcpServers", servers, SessionTracker.KEY_MCP_TOKENS, name, token);
+    ReentrantLock lock = lock(issSubId);
+    lock.lock();
+    try
+    {
+      Map<String, Object> settings = fresh(issSubId);
+      if (settings == null) throw new Exception("User settings not loaded (is Google Drive reachable?)");
+      String name = str(cfg.get("name"));
+      List<Map<String, Object>> servers = getMcpServers(issSubId);
+      servers.removeIf(s -> name.equals(str(s.get("name"))));
+      servers.add(cfg);
+      save(issSubId, "mcpServers", servers, SessionTracker.KEY_MCP_TOKENS, name, token);
+    }
+    finally { lock.unlock(); }
   }
 
-  public static synchronized void removeMcpServer(String issSubId, String name) throws Exception
+  public static void removeMcpServer(String issSubId, String name) throws Exception
   {
-    Map<String, Object> settings = getSettings(issSubId);
-    if (settings == null) throw new Exception("User settings not loaded");
-    List<Map<String, Object>> servers = getMcpServers(issSubId);
-    if (!servers.removeIf(s -> name.equals(str(s.get("name"))))) throw new Exception("MCP server not found: " + name);
-    save(issSubId, "mcpServers", servers, SessionTracker.KEY_MCP_TOKENS, name, null);
+    ReentrantLock lock = lock(issSubId);
+    lock.lock();
+    try
+    {
+      Map<String, Object> settings = fresh(issSubId);
+      if (settings == null) throw new Exception("User settings not loaded");
+      List<Map<String, Object>> servers = getMcpServers(issSubId);
+      if (!servers.removeIf(s -> name.equals(str(s.get("name"))))) throw new Exception("MCP server not found: " + name);
+      save(issSubId, "mcpServers", servers, SessionTracker.KEY_MCP_TOKENS, name, null);
+    }
+    finally { lock.unlock(); }
   }
 
   public static String getMcpToken(String issSubId, String name)
@@ -257,21 +358,27 @@ public class UserSettings
   // ---------- Dropbox ({type: "dropbox", name, account}); the refresh token is in the .vibed file ----------
 
   // After the user allowed the connection at Dropbox (AuthDropboxBean)
-  public static synchronized void addDropbox(String issSubId, String email, String name, String account, String refreshToken) throws Exception
+  public static void addDropbox(String issSubId, String email, String name, String account, String refreshToken) throws Exception
   {
-    Map<String, Object> settings = getSettings(issSubId);
-    if (settings == null) throw new Exception("User settings not loaded (is Google Drive reachable?)");
-    List<Map<String, Object>> providers = getProviders(issSubId);
-    for (Map<String, Object> p : providers) if (name.equals(str(p.get("name"))) && !"dropbox".equals(str(p.get("type")))) throw new Exception("You already have a storage named \"" + name + "\"; choose another name.");
-    Map<String, Object> cfg = new HashMap<>();
-    cfg.put("type", "dropbox");
-    cfg.put("name", name);
-    cfg.put("account", account == null ? "" : account);
-    providers.removeIf(p -> name.equals(str(p.get("name"))));
-    providers.add(cfg);
-    save(issSubId, "providers", providers, SessionTracker.KEY_DROPBOX_TOKENS, name, refreshToken);
-    SessionTracker.unregisterProvider(issSubId, providerKey(cfg));
-    registerOne(issSubId, email, cfg, null);
+    ReentrantLock lock = lock(issSubId);
+    lock.lock();
+    try
+    {
+      Map<String, Object> settings = fresh(issSubId);
+      if (settings == null) throw new Exception("User settings not loaded (is Google Drive reachable?)");
+      List<Map<String, Object>> providers = getProviders(issSubId);
+      for (Map<String, Object> p : providers) if (name.equals(str(p.get("name"))) && !"dropbox".equals(str(p.get("type")))) throw new Exception("You already have a storage named \"" + name + "\"; choose another name.");
+      Map<String, Object> cfg = new HashMap<>();
+      cfg.put("type", "dropbox");
+      cfg.put("name", name);
+      cfg.put("account", account == null ? "" : account);
+      providers.removeIf(p -> name.equals(str(p.get("name"))));
+      providers.add(cfg);
+      save(issSubId, "providers", providers, SessionTracker.KEY_DROPBOX_TOKENS, name, refreshToken);
+      SessionTracker.unregisterProvider(issSubId, providerKey(cfg));
+      registerOne(issSubId, email, cfg, null);
+    }
+    finally { lock.unlock(); }
   }
 
   // Web Push subscriptions of the user's browsers ({endpoint, p256dh, auth, created}), one per endpoint
@@ -287,24 +394,36 @@ public class UserSettings
     return out;
   }
 
-  public static synchronized void addPushSubscription(String issSubId, Map<String, Object> sub) throws Exception
+  public static void addPushSubscription(String issSubId, Map<String, Object> sub) throws Exception
   {
-    Map<String, Object> settings = getSettings(issSubId);
-    if (settings == null) throw new Exception("User settings not loaded (is Google Drive reachable?)");
-    List<Map<String, Object>> subs = getPushSubscriptions(issSubId);
-    subs.removeIf(s -> String.valueOf(s.get("endpoint")).equals(String.valueOf(sub.get("endpoint"))));
-    subs.add(sub);
-    save(issSubId, "pushSubscriptions", subs);
+    ReentrantLock lock = lock(issSubId);
+    lock.lock();
+    try
+    {
+      Map<String, Object> settings = fresh(issSubId);
+      if (settings == null) throw new Exception("User settings not loaded (is Google Drive reachable?)");
+      List<Map<String, Object>> subs = getPushSubscriptions(issSubId);
+      subs.removeIf(s -> String.valueOf(s.get("endpoint")).equals(String.valueOf(sub.get("endpoint"))));
+      subs.add(sub);
+      save(issSubId, "pushSubscriptions", subs);
+    }
+    finally { lock.unlock(); }
   }
 
-  public static synchronized void removePushSubscription(String issSubId, String endpoint)
+  public static void removePushSubscription(String issSubId, String endpoint)
   {
-    Map<String, Object> settings = getSettings(issSubId);
-    if (settings == null) return;
-    List<Map<String, Object>> subs = getPushSubscriptions(issSubId);
-    if (!subs.removeIf(s -> String.valueOf(s.get("endpoint")).equals(endpoint))) return;
-    settings.put("pushSubscriptions", subs);
-    try { save(issSubId, "pushSubscriptions", subs); } catch (Exception e) { System.out.println("UserSettings: push subscription removal not saved: " + e.getMessage()); }
+    ReentrantLock lock = lock(issSubId);
+    lock.lock();
+    try
+    {
+      Map<String, Object> settings = freshest(issSubId);
+      if (settings == null) return;
+      List<Map<String, Object>> subs = getPushSubscriptions(issSubId);
+      if (!subs.removeIf(s -> String.valueOf(s.get("endpoint")).equals(endpoint))) return;
+      settings.put("pushSubscriptions", subs);
+      try { save(issSubId, "pushSubscriptions", subs); } catch (Exception e) { System.out.println("UserSettings: push subscription removal not saved: " + e.getMessage()); }
+    }
+    finally { lock.unlock(); }
   }
 
   // Whether the settings could be read; before that every list here is empty
@@ -327,22 +446,49 @@ public class UserSettings
     return out;
   }
 
-  public static synchronized void saveSchedules(String issSubId, List<Map<String, Object>> schedules) throws Exception
+  // The list is read, changed and stored in one step: of two quick clicks the second would bring back what the first removed
+  public static List<Map<String, Object>> changeSchedules(String issSubId, java.util.function.Consumer<List<Map<String, Object>>> change) throws Exception
   {
-    Map<String, Object> settings = getSettings(issSubId);
-    if (settings == null) throw new Exception("User settings not loaded (is Google Drive reachable?)");
-    save(issSubId, "schedules", new ArrayList<>(schedules));
+    ReentrantLock lock = lock(issSubId);
+    lock.lock();
+    try
+    {
+      if (fresh(issSubId) == null) throw new Exception("User settings not loaded (is Google Drive reachable?)");
+      List<Map<String, Object>> all = getSchedules(issSubId);
+      change.accept(all);
+      save(issSubId, "schedules", new ArrayList<>(all));
+      return all;
+    }
+    finally { lock.unlock(); }
   }
 
-  public static synchronized void noteScheduleRun(String issSubId, String id, String runId)
+  public static void saveSchedules(String issSubId, List<Map<String, Object>> schedules) throws Exception
   {
-    List<Map<String, Object>> all = getSchedules(issSubId);
-    for (Map<String, Object> s : all) if (id.equals(s.get("id")))
+    ReentrantLock lock = lock(issSubId);
+    lock.lock();
+    try
     {
-      s.put("last", System.currentTimeMillis());
-      s.put("lastRun", runId);
+      Map<String, Object> settings = fresh(issSubId);
+      if (settings == null) throw new Exception("User settings not loaded (is Google Drive reachable?)");
+      save(issSubId, "schedules", new ArrayList<>(schedules));
     }
-    try { saveSchedules(issSubId, all); } catch (Exception e) { System.out.println("UserSettings: last run of a schedule not saved: " + e.getMessage()); }
+    finally { lock.unlock(); }
+  }
+
+  public static void noteScheduleRun(String issSubId, String id, String runId)
+  {
+    try
+    {
+      changeSchedules(issSubId, all ->
+      {
+        for (Map<String, Object> s : all) if (id.equals(s.get("id")))
+        {
+          s.put("last", System.currentTimeMillis());
+          s.put("lastRun", runId);
+        }
+      });
+    }
+    catch (Exception e) { System.out.println("UserSettings: last run of a schedule not saved: " + e.getMessage()); }
   }
 
   // Names of the voices this user added to the shared voice library: they may delete those again
@@ -357,26 +503,38 @@ public class UserSettings
     return out;
   }
 
-  public static synchronized void addVoice(String issSubId, String voice) throws Exception
+  public static void addVoice(String issSubId, String voice) throws Exception
   {
-    Map<String, Object> settings = getSettings(issSubId);
-    if (settings == null) throw new Exception("User settings not loaded (is Google Drive reachable?)");
-    List<String> voices = getVoices(issSubId);
-    if (voices.contains(voice)) return;
-    voices.add(voice);
-    // The voice is in the library already: it is theirs to delete, also while this is not stored
-    settings.put("voices", voices);
-    save(issSubId, "voices", voices);
+    ReentrantLock lock = lock(issSubId);
+    lock.lock();
+    try
+    {
+      Map<String, Object> settings = fresh(issSubId);
+      if (settings == null) throw new Exception("User settings not loaded (is Google Drive reachable?)");
+      List<String> voices = getVoices(issSubId);
+      if (voices.contains(voice)) return;
+      voices.add(voice);
+      // The voice is in the library already: it is theirs to delete, also while this is not stored
+      settings.put("voices", voices);
+      save(issSubId, "voices", voices);
+    }
+    finally { lock.unlock(); }
   }
 
-  public static synchronized void removeVoice(String issSubId, String voice)
+  public static void removeVoice(String issSubId, String voice)
   {
-    Map<String, Object> settings = getSettings(issSubId);
-    if (settings == null) return;
-    List<String> voices = getVoices(issSubId);
-    if (!voices.remove(voice)) return;
-    settings.put("voices", voices);
-    try { save(issSubId, "voices", voices); } catch (Exception e) { System.out.println("UserSettings: voice removal not saved: " + e.getMessage()); }
+    ReentrantLock lock = lock(issSubId);
+    lock.lock();
+    try
+    {
+      Map<String, Object> settings = freshest(issSubId);
+      if (settings == null) return;
+      List<String> voices = getVoices(issSubId);
+      if (!voices.remove(voice)) return;
+      settings.put("voices", voices);
+      try { save(issSubId, "voices", voices); } catch (Exception e) { System.out.println("UserSettings: voice removal not saved: " + e.getMessage()); }
+    }
+    finally { lock.unlock(); }
   }
 
   // A change counts when it is stored. Otherwise the settings are what they were, and the exception says why. What has
@@ -430,7 +588,9 @@ public class UserSettings
     }
     Drive drive = findDrive(issSubId);
     if (drive == null) throw new Exception("Google Drive provider not available");
-    if (drive.upload(fileId, json.toJSON(settings).getBytes(StandardCharsets.UTF_8), "application/json") == null) throw new Exception("The settings could not be stored" + (drive.getProblem() == null ? "" : ". " + drive.getProblem()));
+    byte[] content = json.toJSON(settings).getBytes(StandardCharsets.UTF_8);
+    if (drive.upload(fileId, content, "application/json") == null) throw new Exception("The settings could not be stored" + (drive.getProblem() == null ? "" : ". " + drive.getProblem()));
+    userData.put(KEY_SETTINGS_VERSION, md5(content));
   }
 
   @SuppressWarnings("unchecked")
@@ -466,6 +626,8 @@ public class UserSettings
     SessionTracker.registerProvider(issSubId, key, provider);
   }
 
+  private static long installMillis = 30000;
+
   // Appends the public key to ~/.ssh/authorized_keys over a one-time password login
   private static void installPublicKey(Map<String, Object> cfg, String password, String publicKey) throws Exception
   {
@@ -488,8 +650,14 @@ public class UserSettings
       ch.setCommand(cmd);
       InputStream out = ch.getInputStream();
       ch.connect(10000);
-      out.readAllBytes(); // drains until the remote command finishes
-      while (!ch.isClosed()) Thread.sleep(50);
+      // Drained until the remote command finishes. A server that never does must not hold this for ever
+      long deadline = System.currentTimeMillis() + installMillis;
+      while (!ch.isClosed() || out.available() > 0)
+      {
+        while (out.available() > 0) if (out.read() < 0) break;
+        if (System.currentTimeMillis() > deadline) throw new Exception("The server did not finish installing the key within " + installMillis / 1000 + " seconds");
+        Thread.sleep(50);
+      }
       int status = ch.getExitStatus();
       ch.disconnect();
       if (status != 0) throw new Exception("Key installation command exited with status " + status);

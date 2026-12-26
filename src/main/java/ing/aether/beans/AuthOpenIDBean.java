@@ -125,6 +125,21 @@ public class AuthOpenIDBean extends BeanObject
     return null;
   }
   
+  // Whether the provider says that the address is this person's. One that says nothing about it has not checked it:
+  // Microsoft lets every company write any address into its accounts. Its private accounts are checked, those of a company
+  // where it says so (the optional claim xms_edov)
+  static boolean isConfirmed(Map<String, Object> claim)
+  {
+    if (claim.get(KeyEmail)==null) return false;
+    if (claim.containsKey(KeyEmailVerified)) return "true".equals(String.valueOf(claim.get(KeyEmailVerified)));
+    if ((MICROSOFT+MICROSOFT_PRIVATE+"/v2.0").equals(claim.get(KeyISS))) return true;
+    Object owned=claim.get("xms_edov");
+    return String.valueOf(claim.get(KeyISS)).startsWith(MICROSOFT) && ("true".equals(String.valueOf(owned)) || "1".equals(String.valueOf(owned)));
+  }
+
+  private static final String MICROSOFT="https://login.microsoftonline.com/";
+  private static final String MICROSOFT_PRIVATE="9188040d-6c67-4c5b-b112-36a304b66dad";
+
   String provcall=null;
   String oiCode=null;
   String oiState=null;
@@ -256,11 +271,11 @@ public class AuthOpenIDBean extends BeanObject
           if (issSubId==null || issSubId.length()<2) System.out.println("WARN: incomplete ISS/SUB claim from "+provider);
 
           // An address the provider has not confirmed may be anybody's
-          boolean confirmed=tEmai!=null && (!idClaim.containsKey(KeyEmailVerified) || "true".equals(String.valueOf(idClaim.get(KeyEmailVerified))));
+          boolean confirmed=isConfirmed(idClaim);
           Object[] adminArr=Aether.getProperties(Aether.PropAdmin);
           // On a new server the first to sign in becomes the administrator, but only for good: otherwise the server would
           // belong to whoever is the first after its next start
-          if (confirmed && (adminArr==null || adminArr.length==0)) try { Aether.save(Map.of(Aether.PropAdmin,new Object[]{tEmai})); }
+          if (confirmed && (adminArr==null || adminArr.length==0)) try { Aether.saveFirstAdministrator(tEmai); }
           catch (IOException e)
           {
             message="The first to sign in becomes the administrator of a new server, but that could not be saved: "+e.getMessage()+".";
@@ -276,6 +291,15 @@ public class AuthOpenIDBean extends BeanObject
             return;
           }
           
+          // A session number that was in the browser before may have been put there by somebody else, who would now be signed in
+          // with it. The old session is left to end by itself: a request that is on its way would otherwise get another one,
+          // and its cookie would take the place of the new one
+          Object before=session.getAttribute(Aether.SessionAccountID);
+          if (!issSubId.equals(before))
+          {
+            if (before!=null) session.invalidate();
+            session=request.newSession();
+          }
           session.setAttribute(Aether.SessionEmail,tEmai);
           session.setAttribute(Aether.SessionAccountID,issSubId);
           session.setAttribute(Aether.SessionLoginProvider,String.valueOf(provider));

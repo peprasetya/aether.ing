@@ -18,12 +18,60 @@ public class SaveBean extends BeanObject
   // The text holds a character the file's encoding does not have
   public static final String ENCODING = "encoding";
   public static final String FAILED = "failed";
+  // A draft whose text was stored already; the file has another one since
+  public static final String STORED = "stored";
+
+  // Length and hash of the texts stored lately, by user and file. A browser that never got the answer to a save asks with
+  // its draft: was that text lost, or stored and changed since? After a restart nobody knows, and the user is asked
+  private static final int MAX_FILES = 2000;
+  private static final int MAX_TEXTS = 30;
+  private static final java.util.Map<String, java.util.LinkedHashSet<String>> recent = new java.util.LinkedHashMap<>(64, 0.75f, true)
+  {
+    @Override
+    protected boolean removeEldestEntry(java.util.Map.Entry<String, java.util.LinkedHashSet<String>> eldest)
+    {
+      return size() > MAX_FILES;
+    }
+  };
+
+  static String mark(String text)
+  {
+    return text.length() + ":" + fnv1a(text);
+  }
+
+  private static String recentKey(ing.aether.web.WebSession session, String fullPath)
+  {
+    return session.getAttribute(ing.aether.Aether.SessionAccountID) + "\n" + fullPath;
+  }
+
+  private static void remember(ing.aether.web.WebSession session, String fullPath, String text)
+  {
+    String mark = mark(text);
+    synchronized (recent)
+    {
+      java.util.LinkedHashSet<String> texts = recent.computeIfAbsent(recentKey(session, fullPath), k -> new java.util.LinkedHashSet<>());
+      texts.remove(mark);
+      texts.add(mark);
+      if (texts.size() > MAX_TEXTS) texts.remove(texts.iterator().next());
+    }
+  }
+
+  // For the page that opens the file (restoreDraft in scriptlib.js)
+  static Object[] storedTexts(ing.aether.web.WebSession session, String fullPath)
+  {
+    synchronized (recent)
+    {
+      java.util.LinkedHashSet<String> texts = recent.get(recentKey(session, fullPath));
+      return texts == null ? new Object[0] : texts.toArray();
+    }
+  }
 
   private String result = FAILED;
   private String version;
   private String charset;
   private String client;
   private boolean force = false;
+  private boolean draft = false;
   private String reason;
   private String content;
   private int patchStart = -1;
@@ -84,6 +132,12 @@ public class SaveBean extends BeanObject
   public void setForce(String force)
   {
     this.force = "1".equals(force);
+  }
+
+  // A text kept by the browser, of a file that is not open there
+  public void setDraft(String draft)
+  {
+    this.draft = "1".equals(draft);
   }
 
   public String getResult()
@@ -161,11 +215,28 @@ public class SaveBean extends BeanObject
             TextFile stored = TextFile.read(provider, subPath);
             if (stored == null || !isBase(stored.text) && !(patchStart < 0 && stored.text.equals(sent)))
             {
-              result = CONFLICT;
+              result = draft && java.util.Arrays.asList(storedTexts(session, fullPath)).contains(mark(sent)) ? STORED : CONFLICT;
               return;
             }
             base = stored.text;
           }
+        }
+        else if (version == null && !force && !isOldPage())
+        {
+          // The text of a file that was gone when it was last open: it does not come back by itself
+          if (provider.getVersion(subPath) == null)
+          {
+            result = GONE;
+            return;
+          }
+          // Nobody can say which text it is based on: only the one it says, or the same one, is replaced unasked
+          TextFile stored = TextFile.read(provider, subPath);
+          if (stored == null || !isBase(stored.text) && !(patchStart < 0 && stored.text.equals(sent)))
+          {
+            result = CONFLICT;
+            return;
+          }
+          base = stored.text;
         }
         String finalContent = sent;
         if (isPatch)
@@ -186,6 +257,7 @@ public class SaveBean extends BeanObject
         byte[] stored = TextFile.write(provider, subPath, finalContent, charset);
         session.setAttribute("bufferedContent", finalContent);
         session.setAttribute("bufferedPath", fullPath);
+        remember(session, fullPath, finalContent);
         version = provider.versionAfterWrite(subPath, stored);
         result = OK;
         success = true;

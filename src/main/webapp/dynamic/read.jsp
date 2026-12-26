@@ -6,19 +6,19 @@
 <% } %>
 <% if (bean.isImage()) { %>
   <script id="loadScript">
-    openImageViewer();
+    openImageViewer(<%=AjaxText.script(bean.getUrl())%>);
   </script>
 <% } else if ("video".equals(bean.getMedia())) { %>
   <script id="loadScript">
-    openVideoViewer();
+    openVideoViewer(<%=AjaxText.script(bean.getUrl())%>);
   </script>
 <% } else if ("audio".equals(bean.getMedia())) { %>
   <script id="loadScript">
-    openAudioViewer();
+    openAudioViewer(<%=AjaxText.script(bean.getUrl())%>);
   </script>
 <% } else if ("3d".equals(bean.getMedia())) { %>
   <script id="loadScript">
-    openModelViewer();
+    openModelViewer(<%=AjaxText.script(bean.getUrl())%>);
   </script>
 <% } else { %>
 <%-- The text as a script's string: XML would turn every CRLF into LF --%>

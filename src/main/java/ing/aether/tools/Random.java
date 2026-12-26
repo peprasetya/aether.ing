@@ -2,17 +2,12 @@ package ing.aether.tools;
 
 public class Random
 {
-  private static java.util.Random random=null;
-
-  private static void init()
-  {
-    if (random==null) random=new java.util.Random(new java.util.Random(System.currentTimeMillis()).nextLong());
-  }
+  // What comes out must not be foreseeable: a sign-in is recognized by it
+  private static final java.util.Random random=new java.security.SecureRandom();
 
   public static String getAlphanumeric(int length)
   {
     String rst="";
-    init();
     for (int i=0;i<length;i++)
     {
       int rnd=random.nextInt(36)+48;
@@ -25,7 +20,6 @@ public class Random
   public static String getNumeric(int length)
   {
     String rst="";
-    init();
     for (int i=0;i<length;i++)
     {
       int rnd=random.nextInt(10)+48;
@@ -36,7 +30,6 @@ public class Random
 
   public static java.util.Random getRandomizer()
   {
-    init();
     return random;
   }
 }

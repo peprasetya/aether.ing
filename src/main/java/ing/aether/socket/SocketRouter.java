@@ -39,7 +39,7 @@ public class SocketRouter
     else application.onMessage(text, socket, target);
   }
 
-  // A login was ended from outside, by an administrator: nothing of it stays open
+  // A session has ended, by signing out, by itself or by an administrator: nothing of it stays open
   public static void endSession(String httpSessionId)
   {
     TerminalSocket.closeFor(httpSessionId);

@@ -1,7 +1,6 @@
 package ing.aether.data;
 
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -120,10 +119,7 @@ public class TextFile
   public static byte[] write(FileProvider provider, String path, String text, String charset) throws Exception
   {
     byte[] bytes = encode(text, charset);
-    try (OutputStream os = provider.getOutputStream(path))
-    {
-      os.write(bytes);
-    }
+    provider.write(path, bytes);
     return bytes;
   }
 

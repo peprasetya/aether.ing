@@ -54,7 +54,10 @@ public class FileUploadParser
     if (contentType==null||!contentType.toLowerCase().startsWith("multipart/form-data"))
     { return items; }
 
-    String boundary="--"+contentType.substring(contentType.indexOf("boundary=")+9);
+    String boundary=boundary(contentType);
+    // The standard allows 70 characters. A long one would have to be compared at every place of the form
+    if (boundary==null || boundary.length()>70) throw new IOException("not a form with uploads");
+    boundary="--"+boundary;
 
     // Get the total request length to check for truncation
     long contentLength = request.getContentLengthLong();
@@ -77,6 +80,7 @@ public class FileUploadParser
 
       while ((currentIndex=indexOf(requestBody,boundaryBytes,lastIndex))!=-1)
       {
+        if (currentIndex-lastIndex<2) throw new IOException("not a form with uploads");
         byte[] partData=new byte[currentIndex-lastIndex-2]; // -2 for trailing
                                                             // \r\n
         System.arraycopy(requestBody,lastIndex,partData,0,partData.length);
@@ -105,6 +109,21 @@ public class FileUploadParser
       }
     }
     return items;
+  }
+
+  private static String boundary(String contentType)
+  {
+    int at=contentType.toLowerCase().indexOf("boundary=");
+    if (at<0) return null;
+    String value=contentType.substring(at+9);
+    if (value.startsWith("\""))
+    {
+      int end=value.indexOf('"',1);
+      return end<2 ? null : value.substring(1,end);
+    }
+    int end=value.indexOf(';');
+    value=(end<0 ? value : value.substring(0,end)).trim();
+    return value.isEmpty() ? null : value;
   }
 
   private static String getHeaderValue(String headers,String headerName,String paramName)

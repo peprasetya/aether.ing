@@ -219,6 +219,8 @@ test('the setup says so when it cannot be saved', async (t) =>
       if (process.env.SHOTS) { await sleep(400); await p.shot(join(process.env.SHOTS, 'setup-not-saved-' + name + '.png')); }
     }
     await p.size(1440, 900);
+    // The page moves for a moment after that: a button that slides away between press and release is not clicked
+    await p.until('(function(){var y=document.getElementById("testLoginBtn").getBoundingClientRect().y,was=window.__y;window.__y=y;return y===was&&++window.__still>4||(y!==was&&(window.__still=0),false)})()');
     same(who.asked.length, 0, 'nobody is sent to Google');
     same(readFileSync(file, 'utf8'), before);
     // Now it can be saved, though it takes its time: the window waits. But while the person is at Google, nothing can be
@@ -310,6 +312,7 @@ test('signing in through the window that opens', async (t) =>
     await p.click('.button[login=G]');
     await p.until('loginwin && loginwin.document.body && loginwin.document.body.innerText.includes("No access")');
     await sleep(1200);
+    const before = (await p.send('Network.getCookies', { urls: [t.aether.base] })).cookies.find((c) => c.name === 'aether_session').value;
     check(await p.eval('!loginwin.closed'), 'the reason stays to be read');
     same(await p.eval('document.body.className'), 'logged-out');
     who.email = t.user + '@example.org';
@@ -317,6 +320,12 @@ test('signing in through the window that opens', async (t) =>
     await p.until(page + '.includes("You are signed in as ' + t.user + '@example.org")');
     await p.until('!loginwin || loginwin.closed');
     same(who.asked.join('|'), '|select_account');
+    // Whoever knew the number of before, or put it into this browser, has nothing of the login
+    const number = async () => (await p.send('Network.getCookies', { urls: [t.aether.base] })).cookies.find((c) => c.name === 'aether_session').value;
+    check(await number() !== before, 'the session has a new number');
+    const old = await t.page({ session: before });
+    await old.goto(t.aether.base);
+    await old.until('document.getElementById("logbuttons")');
   }
   finally { who.stop(); }
 });

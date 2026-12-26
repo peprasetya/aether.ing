@@ -138,6 +138,10 @@ public class VibedCrypto
   {
     if (!target.exists())
     {
+      // Made for the first time: it will hold keys, and the other accounts of this computer have no business with them
+      Path first = new File(target.getAbsolutePath() + ".tmp").toPath();
+      Files.deleteIfExists(first);
+      if (Files.getFileAttributeView(first.getParent(), PosixFileAttributeView.class) != null) Files.createFile(first, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
       atomicWrite(target, data);
       return;
     }

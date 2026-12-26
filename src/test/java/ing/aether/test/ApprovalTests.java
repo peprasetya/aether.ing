@@ -179,8 +179,8 @@ public class ApprovalTests
     List<Boolean> accepted = new CopyOnWriteArrayList<>();
     try (Scene s = new Scene("approve", m ->
     {
-      accepted.add(AgentWorker.handlePermission("run-approve", true, null, false));
-      accepted.add(AgentWorker.handlePermission("run-approve", false, "too late", false));
+      accepted.add(AgentWorker.handlePermission("run-approve", (String) m.get("requestId"), true, null, false));
+      accepted.add(AgentWorker.handlePermission("run-approve", (String) m.get("requestId"), false, "too late", false));
     }))
     {
       s.ends(s.call("createFile", new HashMap<>(Map.of("path", "a.txt", "content", "made"))));
@@ -191,10 +191,53 @@ public class ApprovalTests
     }
   }
 
+  private static String number(Device d, String type, int which)
+  {
+    return (String) d.got.stream().filter(m -> type.equals(m.get("type"))).skip(which).findFirst().get().get("requestId");
+  }
+
+  private static void asked(Device d, String type, int times) throws Exception
+  {
+    for (long end = System.currentTimeMillis() + 6000; d.types().stream().filter(type::equals).count() < times; Thread.sleep(20)) check(System.currentTimeMillis() < end, "not asked: " + d.types());
+  }
+
+  // The second half of a double click, or another device that is late: the next question stays open
+  public static void anAnswerCountsForItsOwnQuestionOnly() throws Exception
+  {
+    try (Scene s = new Scene("own", null))
+    {
+      File file = new File(s.box, "keep.txt");
+      Files.writeString(file.toPath(), "mine");
+      Thread t = s.call("createFile", new HashMap<>(Map.of("path", "a.txt", "content", "made")));
+      asked(s.phone, "permission_request", 1);
+      String first = number(s.phone, "permission_request", 0);
+      check(first != null && AgentWorker.handlePermission("run-own", first, true, null, true), "the first question is answered");
+      s.ends(t);
+
+      t = s.call("deleteFile", new HashMap<>(Map.of("path", "keep.txt")));
+      asked(s.phone, "permission_request", 2);
+      String second = number(s.phone, "permission_request", 1);
+      check(second != null && !second.equals(first), "each question has its own number");
+      for (String wrong : new String[] { first, "", null }) check(!AgentWorker.handlePermission("run-own", wrong, true, null, true), "counted for the next question: " + wrong);
+      Thread.sleep(SLOW_MS + 200);
+      check(t.isAlive() && file.exists() && s.run.pendingRequest != null, "the second question is still open");
+      check(AgentWorker.handlePermission("run-own", second, false, null, false), "and can be answered");
+      s.ends(t);
+      check(file.exists(), "the answer to it was no");
+
+      Object[] answers = { new HashMap<>(Map.of("question", "Which colour?", "answer", "blue")) };
+      t = s.call("askUser", new HashMap<>(Map.of("questions", new Object[] { new HashMap<>(Map.of("question", "Which colour?")) })));
+      asked(s.phone, "user_question", 1);
+      check(!AgentWorker.handleQuestionAnswers("run-own", second, answers) && !AgentWorker.handleQuestionAnswers("run-own", null, answers), "neither for a question in words");
+      check(AgentWorker.handleQuestionAnswers("run-own", number(s.phone, "user_question", 0), answers), "its own number does");
+      s.ends(t);
+    }
+  }
+
   // A model can name any tool, also one it was never told about
   public static void aToolTheAgentDoesNotHaveIsRefused() throws Exception
   {
-    try (Scene s = new Scene("given", m -> AgentWorker.handlePermission("run-given", true, null, false)))
+    try (Scene s = new Scene("given", m -> AgentWorker.handlePermission("run-given", (String) m.get("requestId"), true, null, false)))
     {
       for (String tool : List.of("createFile", "finish", "runCommand", "mcp__docs__write", ""))
       {
@@ -208,7 +251,7 @@ public class ApprovalTests
 
   public static void aRefusalWhileOtherDevicesAreStillToldCounts() throws Exception
   {
-    try (Scene s = new Scene("refuse", m -> AgentWorker.handlePermission("run-refuse", false, "not this one", false)))
+    try (Scene s = new Scene("refuse", m -> AgentWorker.handlePermission("run-refuse", (String) m.get("requestId"), false, "not this one", false)))
     {
       s.ends(s.call("createFile", new HashMap<>(Map.of("path", "a.txt", "content", "made"))));
       check(!new File(s.box, "a.txt").exists(), "nothing is made");
@@ -219,7 +262,7 @@ public class ApprovalTests
   public static void anAnswerWhileOtherDevicesAreStillToldCounts() throws Exception
   {
     Object[] answers = { new HashMap<>(Map.of("question", "Which colour?", "answer", "blue")) };
-    try (Scene s = new Scene("question", m -> AgentWorker.handleQuestionAnswers("run-question", answers)))
+    try (Scene s = new Scene("question", m -> AgentWorker.handleQuestionAnswers("run-question", (String) m.get("requestId"), answers)))
     {
       s.ends(s.call("askUser", new HashMap<>(Map.of("questions", new Object[] { new HashMap<>(Map.of("question", "Which colour?")) }))));
       check(String.valueOf(s.outcome.get()).contains("blue"), "the AI gets the answer: " + s.outcome.get());
@@ -250,7 +293,7 @@ public class ApprovalTests
       check(!new File(s.box, "a.txt").exists(), "nothing is made");
       same(s.run.state, AgentRun.CANCELLED, "the run");
       for (Device d : List.of(s.computer, s.phone)) check(d.got.stream().anyMatch(m -> "approval_resolved".equals(m.get("type")) && Boolean.TRUE.equals(m.get("stopped")) && "permission".equals(m.get("kind"))), d.getId() + " closes its card: " + d.types());
-      check(!AgentWorker.handlePermission("run-stop", true, null, false), "an answer that comes now finds no question");
+      check(!AgentWorker.handlePermission("run-stop", number(s.phone, "permission_request", 0), true, null, false), "an answer that comes now finds no question");
     }
   }
 }

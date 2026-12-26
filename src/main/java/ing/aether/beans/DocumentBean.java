@@ -81,6 +81,12 @@ public class DocumentBean extends BeanObject
     return "Untitled";
   }
 
+  // The file this answer is about: the user may have gone on to another one when it arrives
+  public String getUrl()
+  {
+    return path.getLibrary() + "/" + path.getSuffix();
+  }
+
   protected void processData()
   {
     FileProvider provider = path.getProvider();
@@ -175,6 +181,7 @@ public class DocumentBean extends BeanObject
     document.put("text", file.text);
     document.put("version", version);
     document.put("charset", file.charset);
+    document.put("stored", SaveBean.storedTexts(session, currentPath));
     // What the next save's changed part is applied to
     if (known == null || currentPath.equals(session.getAttribute("bufferedPath")))
     {

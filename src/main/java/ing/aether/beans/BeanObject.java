@@ -156,7 +156,11 @@ public class BeanObject
   // Tells the users of one browser apart (their unsaved texts are kept there) without naming them
   public String getUserKey()
   {
-    String id = session == null ? null : (String) session.getAttribute(Aether.SessionAccountID);
+    return session == null ? "" : userKey((String) session.getAttribute(Aether.SessionAccountID));
+  }
+
+  public static String userKey(String id)
+  {
     if (id == null) return "";
     try
     {

@@ -54,12 +54,12 @@ public class AgentWorker
   // Track the active response stream per session ID; interrupt alone cannot unblock a socket read
   private static final Map<String, InputStream> activeAiStreams = new ConcurrentHashMap<>();
   
-  // Where a tool call finds the user's answer, {Boolean granted, String reason, Boolean always}. Each queue holds one:
+  // Where a tool call finds the user's answer, {Boolean granted, String reason, Boolean always}. Each question holds one:
   // the answer may come before the call gets to wait for it, while another device is still being sent the question
-  private static final Map<String, BlockingQueue<Object[]>> permissionQueues = new ConcurrentHashMap<>();
+  private static final Map<String, OpenQuestion> permissionQuestions = new ConcurrentHashMap<>();
 
   // Wait queues for askUser tool answers; answer is the raw answers array sent by the client
-  private static final Map<String, BlockingQueue<Object>> questionQueues = new ConcurrentHashMap<>();
+  private static final Map<String, OpenQuestion> userQuestions = new ConcurrentHashMap<>();
 
   // Guard against runaway tool loops: total LLM rounds per user turn (main and sub-agent turns share the budget)
   private static final Map<String, Integer> activeAiRounds = new ConcurrentHashMap<>();
@@ -97,23 +97,31 @@ public class AgentWorker
   // Per turn: {generated tokens, generation nanos, first-token ms, start nanos}, summed over tool rounds
   private static final Map<String, long[]> turnStats = new ConcurrentHashMap<>();
 
-  public static boolean handlePermission(String httpSessionId, boolean granted)
+  // A question that waits for the user. Its number goes out with it, and only an answer that names it counts: a second
+  // click, another device or a late answer would otherwise decide about the next question, which nobody has read
+  private static class OpenQuestion
   {
-    return handlePermission(httpSessionId, granted, null, false);
+    final String requestId = java.util.UUID.randomUUID().toString();
+    // Holds the answer when it comes before the asking thread gets to wait for it
+    final BlockingQueue<Object> answer = new ArrayBlockingQueue<>(1);
   }
 
   // Any device of the owner may answer; the first answer wins, it takes the question away. The call that asked then
   // has every device drop its card
-  public static boolean handlePermission(String httpSessionId, boolean granted, String reason, boolean always)
+  public static boolean handlePermission(String httpSessionId, String requestId, boolean granted, String reason, boolean always)
   {
-    BlockingQueue<Object[]> queue = permissionQueues.remove(httpSessionId);
-    return queue != null && queue.offer(new Object[] { granted, reason, always });
+    return answer(permissionQuestions, httpSessionId, requestId, new Object[] { granted, reason, always });
   }
 
-  public static boolean handleQuestionAnswers(String httpSessionId, Object answers)
+  public static boolean handleQuestionAnswers(String httpSessionId, String requestId, Object answers)
   {
-    BlockingQueue<Object> queue = questionQueues.remove(httpSessionId);
-    return queue != null && queue.offer(answers != null ? answers : new Object[0]);
+    return answer(userQuestions, httpSessionId, requestId, answers != null ? answers : new Object[0]);
+  }
+
+  private static boolean answer(Map<String, OpenQuestion> open, String httpSessionId, String requestId, Object answer)
+  {
+    OpenQuestion question = open.get(httpSessionId);
+    return question != null && question.requestId.equals(requestId) && open.remove(httpSessionId, question) && question.answer.offer(answer);
   }
 
   // Resolves "agentId" or "agentId:commandId" to its agent definition
@@ -167,9 +175,33 @@ public class AgentWorker
     InputStream s = activeAiStreams.remove(httpSessionId);
     if (s != null) try { s.close(); } catch (Exception ignore) {}
     // Also release any waiting permissions with 'false'
-    handlePermission(httpSessionId, false, null, false);
+    OpenQuestion permission = permissionQuestions.remove(httpSessionId);
+    if (permission != null) permission.answer.offer(new Object[] { false, null, false });
     // And any waiting askUser question with empty answers
-    handleQuestionAnswers(httpSessionId, null);
+    OpenQuestion asked = userQuestions.remove(httpSessionId);
+    if (asked != null) asked.answer.offer(new Object[0]);
+  }
+
+  // Stop counts from the moment it is pressed, also when no thread was at work that it could have interrupted: before
+  // the first request, and between two steps
+  private static boolean isStopped(String httpSessionId)
+  {
+    AgentRun run = RunManager.get(httpSessionId);
+    return Thread.currentThread().isInterrupted() || run != null && run.isTerminal();
+  }
+
+  // What was kept for the turns of a run that is over; its pictures alone can be many megabytes
+  public static void forget(String httpSessionId)
+  {
+    AetherWebSocket.forget(httpSessionId);
+    turnImages.remove(httpSessionId);
+    turnStats.remove(httpSessionId);
+    turnToolLedger.remove(httpSessionId);
+    actionsSinceTodoWrite.remove(httpSessionId);
+    todoNudges.remove(httpSessionId);
+    todoRejectedTurn.remove(httpSessionId);
+    activeAiRounds.remove(httpSessionId);
+    if (!hasLiveThread(httpSessionId)) pendingCommands.remove(httpSessionId);
   }
 
   private static java.util.concurrent.locks.ReentrantLock configLock(String configPath)
@@ -823,6 +855,7 @@ public class AgentWorker
       long start = System.nanoTime();
       try
       {
+        if (isStopped(httpSessionId)) throw new InterruptedException("stopped");
         Map<String, Object> result = work.run(entry);
         finishCommand(session, httpSessionId, String.valueOf(result.get("path")), null);
         Map<String, Object> done = new HashMap<>();
@@ -831,7 +864,7 @@ public class AgentWorker
         done.put("total_duration", System.nanoTime() - start);
         if (AetherWebSocket.sendToSession(httpSessionId, done)) AetherWebSocket.clearBuffer(httpSessionId);
       }
-      catch (Exception e)
+      catch (Throwable e)
       {
         boolean stopped = Thread.currentThread().isInterrupted() || e instanceof InterruptedException;
         if (stopped) pendingCommands.remove(httpSessionId);
@@ -1338,6 +1371,33 @@ public class AgentWorker
     saveChatSession(session, history);
   }
 
+  // The same for a chat by its number, whether somebody shows it or not
+  @SuppressWarnings("unchecked")
+  public static void recordEntry(WebSession session, String chatId, Map<String, Object> entry) throws Exception
+  {
+    String workingDir = (String) session.getAttribute("workingDirectory");
+    atomicConfigWrite(session, workingDir + "/aether.ing.json", (s, config) ->
+    {
+      Object[] sessions = (Object[]) config.get("sessions");
+      if (sessions != null) for (Object o : sessions)
+      {
+        Map<String, Object> chat = (Map<String, Object>) o;
+        if (!String.valueOf(chat.get("id")).equals(chatId)) continue;
+        List<Object> history = new ArrayList<>();
+        if (chat.get("history") instanceof Object[]) history.addAll(Arrays.asList((Object[]) chat.get("history")));
+        history.add(entry);
+        chat.put("history", history);
+      }
+    });
+    Set<Object> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+    for (WebSession s : SessionTracker.sessionsOf((String) session.getAttribute(Aether.SessionAccountID)))
+    {
+      if (!chatId.equals(s.getAttribute("currentChatSessionId")) || !workingDir.equals(s.getAttribute("workingDirectory"))) continue;
+      Object live = s.getAttribute("chatHistory");
+      if (live instanceof List && seen.add(live)) ((List<Map<String, Object>>) live).add(entry);
+    }
+  }
+
   // The chat entry about a run's changes says from now on whether they are in place, here and in the saved chats
   @SuppressWarnings("unchecked")
   public static void markUndone(WebSession session, String runId, boolean undone)
@@ -1701,6 +1761,8 @@ public class AgentWorker
       InputStream bodyStream = null;
       try
       {
+        // Asked after this thread is known: a Stop either finds it, or is seen here
+        if (isStopped(httpSessionId)) return;
         // Round boundary: apply a pause and the user's steering messages before the next model call
         if (includeHistory && RunManager.isRun(httpSessionId) && RunManager.drainSteers(httpSessionId, history) > 0) saveChatSession(session, history);
 
@@ -1790,6 +1852,7 @@ public class AgentWorker
           if ("user".equals(role) && !Boolean.TRUE.equals(m.get("steer"))) lastUserIdx = messages.size();
           messages.add(msg);
         }
+        completeToolCalls(messages);
         compactToolOutputs(messages, ChatMemory.limit(model));
         // The task itself was summed up (a long run with many steps): it stands after the summary, before what was done
         int summaryAt = history.isEmpty() || !ChatMemory.ROLE.equals(history.get(ChatMemory.start(history)).get("role")) ? -1 : contextBlock != null && !contextBlock.isEmpty() ? 2 : 1;
@@ -1931,8 +1994,7 @@ public class AgentWorker
               for (Object o : (Object[]) delta.get("tool_calls"))
               {
                 Map<String, Object> tc = (Map<String, Object>) o;
-                String key = String.valueOf(asLong(tc.get("index")));
-                Map<String, Object> acc = toolAccum.computeIfAbsent(key, k -> new HashMap<>());
+                Map<String, Object> acc = callOf(toolAccum, tc);
                 if (tc.get("id") instanceof String && !((String) tc.get("id")).isEmpty()) acc.put("id", tc.get("id"));
                 Map<String, Object> fn = (Map<String, Object>) tc.get("function");
                 if (fn != null)
@@ -2009,6 +2071,7 @@ public class AgentWorker
             {
               Map<String, Object> deltaMsg = new HashMap<>();
               deltaMsg.put("type", "plaintext");
+              if (session.getAttribute("insertInto") != null) deltaMsg.put("file", session.getAttribute("insertInto"));
               deltaMsg.put("content", chunk);
               AetherWebSocket.sendToSession(httpSessionId, deltaMsg);
               if (thinking.length() > thinkingSent)
@@ -2107,6 +2170,7 @@ public class AgentWorker
               {
                 Map<String, Object> delta = new HashMap<>();
                 delta.put("type", "plaintext");
+                if (session.getAttribute("insertInto") != null) delta.put("file", session.getAttribute("insertInto"));
                 delta.put("content", fullResponse.toString());
                 AetherWebSocket.sendToSession(httpSessionId, delta);
               }
@@ -2194,7 +2258,7 @@ public class AgentWorker
               if (AetherWebSocket.sendToSession(httpSessionId, done)) AetherWebSocket.clearBuffer(httpSessionId);
             }
         }
-      } catch (Exception e)
+      } catch (Throwable e) // an Error too, or the run would end without a word
       {
         // "Interrupt now" steer: the stream was closed on purpose — restart the round with the message applied
         if (!Thread.currentThread().isInterrupted() && RunManager.consumeInterrupt(httpSessionId))
@@ -2209,7 +2273,7 @@ public class AgentWorker
         {
           e.printStackTrace();
           finishCommand(session, httpSessionId, null, String.valueOf(e.getMessage()));
-          if (AetherWebSocket.sendToSession(httpSessionId, Map.of("type", "chat_error", "error", "Error: " + e.getMessage()))) AetherWebSocket.clearBuffer(httpSessionId);
+          if (AetherWebSocket.sendToSession(httpSessionId, Map.of("type", "chat_error", "error", "Error: " + (e.getMessage() == null ? e.toString() : e.getMessage())))) AetherWebSocket.clearBuffer(httpSessionId);
         }
       } finally {
         // Two-arg remove: a follow-up tool round may already have registered its own thread/stream under this key
@@ -2393,8 +2457,9 @@ public class AgentWorker
 
       switch(name) {
         case "readFile":
-          function.put("description", "Read the content of a file.");
+          function.put("description", "Read the content of a file. A long file comes in parts; the first line then says how to get the next one.");
           properties.put("path", Map.of("type", "string", "description", "Relative path to the file."));
+          properties.put("offset", Map.of("type", "integer", "description", "Only for the next part of a long file: the character to go on from."));
           required.add("path");
           break;
         case "writeFile":
@@ -2632,6 +2697,55 @@ public class AgentWorker
   // Tool arguments arrive as a JSON string built by the model. Small models emit invalid escapes
   // (gemma writes \' for an apostrophe, which no JSON parser accepts), so a failed parse is retried
   // once with the illegal escapes repaired rather than losing the whole tool call.
+  // The call a streamed fragment belongs to. Its index says so, but some servers leave that out, or send 0 for every
+  // call: another id, or without one another name, begins a new call
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> callOf(LinkedHashMap<String, Map<String, Object>> calls, Map<String, Object> fragment)
+  {
+    String index = fragment.get("index") instanceof Number ? String.valueOf(asLong(fragment.get("index"))) : null;
+    String id = fragment.get("id") instanceof String ? (String) fragment.get("id") : "";
+    Object function = fragment.get("function");
+    boolean named = function instanceof Map && ((Map<String, Object>) function).get("name") instanceof String && !((String) ((Map<String, Object>) function).get("name")).isEmpty();
+    Map<String, Object> last = null;
+    for (Map<String, Object> call : calls.values()) if (index == null || index.equals(call.get("index"))) last = call;
+    boolean another = last == null || !id.isEmpty() && last.get("id") != null && !id.equals(last.get("id")) || index == null && id.isEmpty() && named && last.get("name") != null;
+    if (!another) return last;
+    Map<String, Object> call = new HashMap<>();
+    if (index != null) call.put("index", index);
+    calls.put(String.valueOf(calls.size()), call);
+    return call;
+  }
+
+  // Every tool call needs its answer and every answer its call, or a server that checks refuses the whole chat from
+  // then on. Answers are missing where the user pressed Stop
+  @SuppressWarnings("unchecked")
+  static void completeToolCalls(List<Map<String, Object>> messages)
+  {
+    for (int i = 0; i < messages.size(); i++)
+    {
+      Map<String, Object> m = messages.get(i);
+      if ("tool".equals(m.get("role")))
+      {
+        m.put("role", "user");
+        m.put("content", "Tool result: " + m.get("content"));
+        m.remove("tool_call_id");
+        continue;
+      }
+      if (!(m.get("tool_calls") instanceof List)) continue;
+      Set<String> open = new LinkedHashSet<>();
+      for (Map<String, Object> call : (List<Map<String, Object>>) m.get("tool_calls")) open.add(String.valueOf(call.get("id")));
+      while (i + 1 < messages.size() && "tool".equals(messages.get(i + 1).get("role")) && open.remove(String.valueOf(messages.get(i + 1).get("tool_call_id")))) i++;
+      for (String id : open)
+      {
+        Map<String, Object> none = new HashMap<>();
+        none.put("role", "tool");
+        none.put("tool_call_id", id);
+        none.put("content", "Not run: the user stopped the work here.");
+        messages.add(++i, none);
+      }
+    }
+  }
+
   @SuppressWarnings("unchecked")
   private static Map<String, Object> parseToolArgs(String raw, String toolName)
   {
@@ -2677,7 +2791,7 @@ public class AgentWorker
       try { executeSingleTool(session, httpSessionId, history, name, args, callId, model, thinkingMode, useHistory, 0, toolNames); }
       catch (InterruptedException ie) { Thread.currentThread().interrupt(); return; } // user stop: end the turn, do not resume the model
     }
-    if (Thread.currentThread().isInterrupted()) return;
+    if (isStopped(httpSessionId)) return;
     streamOllama(session, model, thinkingMode, systemPrompt, contextBlock, userPrompt, history, responseType, responseTarget, toolNames, useHistory);
   }
 
@@ -2685,17 +2799,18 @@ public class AgentWorker
   // allowed always is not asked again in this run (RunPolicy)
   public static Object[] askPermission(String httpSessionId, String tool, Map<String, Object> req) throws InterruptedException
   {
-    // Register the queue BEFORE asking the UI, so an instant answer cannot be lost
-    BlockingQueue<Object[]> queue = new ArrayBlockingQueue<>(1);
-    permissionQueues.put(httpSessionId, queue);
+    // Register the question BEFORE asking the UI, so an instant answer cannot be lost
+    OpenQuestion question = new OpenQuestion();
+    permissionQuestions.put(httpSessionId, question);
     req.put("type", "permission_request");
+    req.put("requestId", question.requestId);
     req.put("tool", tool);
     if (RunManager.isRun(httpSessionId)) req.put("canAlways", true);
     AetherWebSocket.sendToSession(httpSessionId, req);
     try
     {
-      Object[] answer = queue.take(); // Blocks until UI responds (a parked virtual thread in a run)
-      AetherWebSocket.sendToSession(httpSessionId, Map.of("type", "approval_resolved", "kind", "permission", "granted", Boolean.TRUE.equals(answer[0])));
+      Object[] answer = (Object[]) question.answer.take(); // Blocks until UI responds (a parked virtual thread in a run)
+      AetherWebSocket.sendToSession(httpSessionId, Map.of("type", "approval_resolved", "kind", "permission", "requestId", question.requestId, "granted", Boolean.TRUE.equals(answer[0])));
       // "Always allow for this run": later calls of the same tool skip the prompt
       AgentRun permRun = RunManager.get(httpSessionId);
       if (permRun != null && Boolean.TRUE.equals(answer[0]) && answer.length > 2 && Boolean.TRUE.equals(answer[2])) permRun.alwaysAllow.add(tool);
@@ -2703,10 +2818,16 @@ public class AgentWorker
     }
     finally
     {
-      permissionQueues.remove(httpSessionId, queue);
+      permissionQuestions.remove(httpSessionId, question);
       // Answered (or aborted): drop the buffered card so reconnects don't replay a stale approval
       AetherWebSocket.removeBufferedType(httpSessionId, "permission_request");
     }
+  }
+
+  // How much of one file fits beside the rest of the chat
+  private static int shown(String model)
+  {
+    return Math.min(AITools.MAX_SHOWN, Math.max(8000, ChatMemory.limit(model) / 4));
   }
 
   // Whether the model was given this tool. It can name any other as well, and what it reads may talk it into that
@@ -2721,7 +2842,7 @@ public class AgentWorker
   {
       String logAction = McpClient.isMcpTool(name) ? McpClient.describe(session, name) : "🛠️ Calling tool: " + name;
       // An MCP tool's "path" is the outside server's business, not a file of the project
-      String pathArg = McpClient.isMcpTool(name) ? null : (String) args.get("path");
+      String pathArg = McpClient.isMcpTool(name) ? null : args.get("path") instanceof String ? (String) args.get("path") : null;
       boolean fileExists = (pathArg != null) && AITools.exists(session, pathArg);
 
       switch(name) {
@@ -2766,6 +2887,7 @@ public class AgentWorker
 
       String result = "Error executing tool.";
       boolean toolError = false;
+      if (isStopped(httpSessionId)) throw new InterruptedException("stopped");
       try {
         if (!isGiven(toolNames, name)) throw new Exception("You have no tool \"" + name + "\". Your tools: " + (toolNames == null || toolNames.isEmpty() ? "none" : String.join(", ", toolNames)) + ".");
 
@@ -2776,17 +2898,17 @@ public class AgentWorker
         {
           String existing = "";
           try { existing = AITools.readFile(session, pathArg); } catch (Exception re) {}
-          throw new Exception("Rejected by system: file '" + pathArg + "' already exists. Use the patchFile tool to modify it instead. Current content of the file:\n" + existing);
+          throw new Exception("Rejected by system: file '" + pathArg + "' already exists. Use the patchFile tool to modify it instead. Current content of the file:\n" + AITools.part(existing, null, shown(model)));
         }
 
         // Declarative policy first (agent rules, "always allow" answers of this run, writes outside the
         // project); without rules every mutating tool asks, exactly as before
-        String decision = RunPolicy.decide(session, name, pathArg);
+        String decision = RunPolicy.decide(session, name, pathArg, args);
         if (RunPolicy.DENY.equals(decision)) throw new Exception("Denied by the agent's tool policy: " + name + (pathArg != null ? " on " + pathArg : "") + " is not allowed. Choose another approach or ask the user.");
         if (RunPolicy.ASK.equals(decision))
         {
           Map<String, Object> req = new HashMap<>();
-          req.put("args", args);
+          req.put("args", shownArgs(name, args));
           req.put("message", logAction); // Pass the descriptive message for consent
           if (depth > 0) req.put("sub", true);
           // Authoritative server-side path resolution so the client opens the right file for review
@@ -2802,23 +2924,24 @@ public class AgentWorker
 
         if ("askUser".equals(name))
         {
-          // Same blocking round-trip as permissions: register the queue BEFORE asking the UI, so an instant answer cannot be lost
-          BlockingQueue<Object> queue = new ArrayBlockingQueue<>(1);
-          questionQueues.put(httpSessionId, queue);
+          // Same blocking round-trip as permissions: register the question BEFORE asking the UI, so an instant answer cannot be lost
+          OpenQuestion question = new OpenQuestion();
+          userQuestions.put(httpSessionId, question);
 
           Map<String, Object> req = new HashMap<>();
           req.put("type", "user_question");
+          req.put("requestId", question.requestId);
           req.put("questions", args.get("questions"));
           AetherWebSocket.sendToSession(httpSessionId, req);
 
           try
           {
-            Object answers = queue.take(); // Blocks until the user submits the answer form
-            AetherWebSocket.sendToSession(httpSessionId, Map.of("type", "approval_resolved", "kind", "question"));
+            Object answers = question.answer.take(); // Blocks until the user submits the answer form
+            AetherWebSocket.sendToSession(httpSessionId, Map.of("type", "approval_resolved", "kind", "question", "requestId", question.requestId));
             result = formatQuestionAnswers(answers);
           } finally
           {
-            questionQueues.remove(httpSessionId, queue);
+            userQuestions.remove(httpSessionId, question);
             // Answered (or aborted): drop the buffered card so reconnects don't replay a stale question
             AetherWebSocket.removeBufferedType(httpSessionId, "user_question");
           }
@@ -2826,43 +2949,58 @@ public class AgentWorker
 
         // What the files hold now is put aside first, so the run can be undone (RunUndo)
         AgentRun undoRun = RunManager.get(httpSessionId);
-        Map<String, Object> undoStep = RunUndo.before(session, undoRun, name, args);
+        if (undoRun != null) undoRun.toolsWorking.incrementAndGet();
+        boolean worked = false;
+        Map<String, Object> undoStep = null;
+        try
+        {
+          undoStep = RunUndo.before(session, undoRun, name, args);
+          if (isStopped(httpSessionId)) throw new InterruptedException("stopped");
 
-        switch(name) {
-          case "readFile": result = AITools.readFile(session, pathArg); break;
-          case "writeFile": AITools.writeFile(session, pathArg, (String)args.get("content")); result = "File written."; break;
-          case "patchFile": result = AITools.patchFile(session, pathArg, extractEdits(args)); break;
-          case "createFile": AITools.createFile(session, pathArg, (String)args.get("content")); result = "File created."; break;
-          case "deleteFile": AITools.deleteFile(session, pathArg); result = "File deleted."; break;
-          case "mkdir": AITools.mkdir(session, pathArg); result = "Directory created."; break;
-          case "renameFile": AITools.renameFile(session, pathArg, (String)args.get("new_name")); result = "Renamed to " + args.get("new_name") + "."; break;
-          case "moveFile": AITools.moveFile(session, pathArg, (String)args.get("destination")); result = "Moved to " + args.get("destination") + "."; break;
-          case "copyFile": AITools.copyFile(session, pathArg, (String)args.get("destination")); result = "Copied to " + args.get("destination") + "."; break;
-          case "listFiles": result = json.toJSON(AITools.listFiles(session, pathArg)); break;
-          case "viewImage": result = viewImage(session, pathArg); break;
-          case "grepSearch": result = json.toJSON(AITools.grepSearch(session, (String)session.getAttribute("workingDirectory"), (String)args.get("pattern"))); break;
-          case "getProjectStructure": result = json.toJSON(AITools.listAllFiles(session, (String)session.getAttribute("workingDirectory"))); break;
-          case "webSearch": result = AITools.webSearch((String)args.get("query")); break;
-          case "webFetch": result = WebFetch.fetch((String)args.get("url"), asInt(args.get("offset"))); break;
-          default: if (McpClient.isMcpTool(name)) result = McpClient.call(session, name, args); break;
-          case "todoWrite": result = todoWrite(session, args); break;
-          case "runCommand": result = AITools.runCommand(session, (String)args.get("command"), asInt(args.get("timeout_seconds"))); break;
-          case "subTask": result = runSubAgent(session, httpSessionId, model, thinkingMode, args); break;
-          case "delegate": result = runSubAgent(session, httpSessionId, model, thinkingMode, delegateArgs(args)); break;
-          case "proposePlan": result = proposePlan(session, httpSessionId, args); break;
-          case "finish": result = StopGates.finish(session, httpSessionId, args); break;
-          case "generateImage": case "editImage": result = runImageTool(session, httpSessionId, name, args); break;
-          case "generateVideo": case "generate3d": result = runMediaTool(session, httpSessionId, name, args); break;
-          case "generateSpeech": case "listVoices": case "cloneVoice": case "transcribeAudio": result = AudioWorker.tool(session, httpSessionId, name, args); break;
+          switch(name) {
+            case "readFile": result = AITools.readFile(session, pathArg, asInt(args.get("offset")), shown(model)); break;
+            case "writeFile": AITools.writeFile(session, pathArg, (String)args.get("content")); result = "File written."; break;
+            case "patchFile": result = AITools.patchFile(session, pathArg, extractEdits(args)); break;
+            case "createFile": AITools.createFile(session, pathArg, (String)args.get("content")); result = "File created."; break;
+            case "deleteFile": AITools.deleteFile(session, pathArg); result = "File deleted."; break;
+            case "mkdir": AITools.mkdir(session, pathArg); result = "Directory created."; break;
+            case "renameFile": AITools.renameFile(session, pathArg, (String)args.get("new_name")); result = "Renamed to " + args.get("new_name") + "."; break;
+            case "moveFile": AITools.moveFile(session, pathArg, (String)args.get("destination")); result = "Moved to " + args.get("destination") + "."; break;
+            case "copyFile": AITools.copyFile(session, pathArg, (String)args.get("destination")); result = "Copied to " + args.get("destination") + "."; break;
+            case "listFiles": result = json.toJSON(AITools.listFiles(session, pathArg)); break;
+            case "viewImage": result = viewImage(session, pathArg); break;
+            case "grepSearch": result = json.toJSON(AITools.grepSearch(session, (String)session.getAttribute("workingDirectory"), (String)args.get("pattern"))); break;
+            case "getProjectStructure": result = json.toJSON(AITools.listAllFiles(session, (String)session.getAttribute("workingDirectory"))); break;
+            case "webSearch": result = AITools.webSearch((String)args.get("query")); break;
+            case "webFetch": result = WebFetch.fetch((String)args.get("url"), asInt(args.get("offset"))); break;
+            default: if (McpClient.isMcpTool(name)) result = McpClient.call(session, name, args); break;
+            case "todoWrite": result = todoWrite(session, args); break;
+            case "runCommand": result = AITools.runCommand(session, (String)args.get("command"), asInt(args.get("timeout_seconds"))); break;
+            case "subTask": result = runSubAgent(session, httpSessionId, model, thinkingMode, args); break;
+            case "delegate": result = runSubAgent(session, httpSessionId, model, thinkingMode, delegateArgs(args)); break;
+            case "proposePlan": result = proposePlan(session, httpSessionId, args); break;
+            case "finish": result = StopGates.finish(session, httpSessionId, args); break;
+            case "generateImage": case "editImage": result = runImageTool(session, httpSessionId, name, args); break;
+            case "generateVideo": case "generate3d": result = runMediaTool(session, httpSessionId, name, args); break;
+            case "generateSpeech": case "listVoices": case "cloneVoice": case "transcribeAudio": result = AudioWorker.tool(session, httpSessionId, name, args); break;
+          }
+          worked = true;
         }
-        RunUndo.after(session, undoRun, undoStep);
+        finally
+        {
+          // Also when it failed or was stopped: a tool may have changed the files before that
+          RunUndo.after(session, undoRun, undoStep, worked);
+          if (undoRun != null) undoRun.toolsWorking.decrementAndGet();
+        }
+        // No single answer may fill the whole chat
+        if (result != null && result.length() > 2 * AITools.MAX_SHOWN) result = result.substring(0, 2 * AITools.MAX_SHOWN) + "\n[... the rest of " + result.length() + " characters is left out ...]";
       }
       catch (InterruptedException ie) { throw ie; } // user stop: propagate so the whole turn (incl. sub-agents) ends
-      catch (Exception e)
+      catch (Throwable e)
       {
         // A closed stream after a user stop must not resume the model as a tool error
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException("stopped");
-        result = "Error: " + e.getMessage(); toolError = true;
+        result = "Error: " + (e.getMessage() == null ? e.toString() : e.getMessage()); toolError = true;
       }
 
       // Reality audit: record what actually ran (sub-agent work included) so completion claims can be
@@ -3190,6 +3328,7 @@ public class AgentWorker
       if ("tool".equals(role) && m.get("tool_call_id") != null) msg.put("tool_call_id", m.get("tool_call_id"));
       messages.add(msg);
     }
+    completeToolCalls(messages);
     request.put("messages", messages);
 
     HttpRequest.Builder subReqBuilder = HttpRequest.newBuilder().uri(URI.create(target.url + "/v1/chat/completions")).timeout(java.time.Duration.ofMinutes(5)).header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(json.toJSON(request)));
@@ -3229,8 +3368,7 @@ public class AgentWorker
           for (Object o : (Object[]) delta.get("tool_calls"))
           {
             Map<String, Object> tc = (Map<String, Object>) o;
-            String key = String.valueOf(asLong(tc.get("index")));
-            Map<String, Object> acc = toolAccum.computeIfAbsent(key, k -> new HashMap<>());
+            Map<String, Object> acc = callOf(toolAccum, tc);
             if (tc.get("id") instanceof String && !((String) tc.get("id")).isEmpty()) acc.put("id", tc.get("id"));
             Map<String, Object> fn = (Map<String, Object>) tc.get("function");
             if (fn != null)
@@ -3311,6 +3449,18 @@ public class AgentWorker
 
   // patchFile arguments: prefer the edits array, fall back to legacy single old_text/new_text
   @SuppressWarnings("unchecked")
+  // What the user is asked about is what the tool will use. A model can send more than that, and a page that showed the
+  // wrong part would have something else approved
+  private static Map<String, Object> shownArgs(String name, Map<String, Object> args)
+  {
+    boolean whole = "writeFile".equals(name) || "createFile".equals(name);
+    if (!whole && !"patchFile".equals(name)) return args;
+    Map<String, Object> shown = new HashMap<>();
+    for (String key : whole ? new String[] { "path", "content", "explain" } : new String[] { "path", "explain" }) if (args.get(key) != null) shown.put(key, args.get(key));
+    if (!whole) shown.put("edits", extractEdits(args));
+    return shown;
+  }
+
   private static List<Map<String, Object>> extractEdits(Map<String, Object> args)
   {
     List<Map<String, Object>> edits = new ArrayList<>();

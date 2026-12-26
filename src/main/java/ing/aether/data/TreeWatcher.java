@@ -23,14 +23,13 @@ import ing.aether.web.WebSocket;
  * - Aether's own operations (explorer rename, move, delete, new; AI file tools): refresh(...) right after.
  *
  * Users with no visible explorer are skipped; their next tick after coming back catches up from the last listing.
- * Listing runs on a few background threads, one user at a time on each (see locked), so a slow server of one user
+ * Listing runs on background threads, one for each user that is asked for (see locked), so a slow server of one user
  * does not hold up the explorers of the others and a user's remembered listings need no further locking.
  */
 public class TreeWatcher
 {
   private static final long TICK_SECONDS = 10;
   private static final int MAX_FOLDERS = 60;
-  private static final int WORKER_THREADS = 4;
   // Listings outlive a dropped socket for a while: a phone that slept reconnects and is sent what changed meanwhile
   private static final long KEEP_MILLIS = 15 * 60 * 1000L;
 
@@ -56,31 +55,36 @@ public class TreeWatcher
   private static final Map<String, Map<String, Map<String, Map<String, Object>>>> listings = new ConcurrentHashMap<>();
   // Change-feed position or watch service of each provider instance
   private static final Map<FileProvider, Map<String, Object>> feedState = Collections.synchronizedMap(new WeakHashMap<>());
+  private static final String ASKED = "asked";
   // issSubId -> last time the user had an explorer open
   private static final Map<String, Long> lastSeen = new ConcurrentHashMap<>();
   // One lock per user: the listings of a user are read and written by one thread at a time
   private static final Map<String, Object> locks = new ConcurrentHashMap<>();
   // Users whose tick is still listing (a slow SSH server): they are skipped until it is done
   private static final Set<String> polling = ConcurrentHashMap.newKeySet();
-  private static volatile ScheduledExecutorService worker;
+  // The clock, and the threads that ask the storages: as many as are waiting for one, so that a slow server delays
+  // nobody else. A user has one at a time (see polling)
+  private static volatile ScheduledExecutorService clock;
+  private static volatile ExecutorService worker;
   private static volatile boolean stopped = false;
 
   // Null once the web application is stopping
-  private static ScheduledExecutorService worker()
+  private static ExecutorService worker()
   {
     if (worker != null || stopped) return worker;
     synchronized (TreeWatcher.class)
     {
       if (worker == null && !stopped)
       {
-        ScheduledExecutorService w = Executors.newScheduledThreadPool(WORKER_THREADS, r ->
+        ThreadFactory threads = r ->
         {
           Thread t = new Thread(r, "aether-tree-watcher");
           t.setDaemon(true);
           return t;
-        });
-        w.scheduleWithFixedDelay(TreeWatcher::tick, TICK_SECONDS, TICK_SECONDS, TimeUnit.SECONDS);
-        worker = w;
+        };
+        clock = Executors.newSingleThreadScheduledExecutor(threads);
+        clock.scheduleWithFixedDelay(TreeWatcher::tick, TICK_SECONDS, TICK_SECONDS, TimeUnit.SECONDS);
+        worker = Executors.newCachedThreadPool(threads);
       }
     }
     return worker;
@@ -98,13 +102,17 @@ public class TreeWatcher
   // would otherwise live on and keep the old classes loaded
   public static void shutdown()
   {
-    ScheduledExecutorService w;
+    ExecutorService w;
+    ScheduledExecutorService c;
     synchronized (TreeWatcher.class)
     {
       stopped = true;
       w = worker;
       worker = null;
+      c = clock;
+      clock = null;
     }
+    if (c != null) c.shutdownNow();
     if (w != null) w.shutdownNow();
     watches.clear();
     List<Map<String, Object>> states;
@@ -113,13 +121,12 @@ public class TreeWatcher
       states = new ArrayList<>(feedState.values());
       feedState.clear();
     }
-    for (Map<String, Object> state : states) for (Object o : state.values()) if (o instanceof AutoCloseable)
-    {
-      try
-      {
-        ((AutoCloseable) o).close();
-      } catch (Exception e) {}
-    }
+    for (Map<String, Object> state : states) end(state);
+  }
+
+  private static void end(Map<String, Object> state)
+  {
+    for (Object o : state.values()) if (o instanceof AutoCloseable) try { ((AutoCloseable) o).close(); } catch (Exception e) {}
   }
 
   // The folders one explorer shows expanded, as full paths ("<provider>/<path>", or just "<provider>")
@@ -142,7 +149,7 @@ public class TreeWatcher
     lastSeen.put(issSubId, System.currentTimeMillis());
     // A folder seen for the first time is listed now, so the first change can already be compared; a socket
     // that comes back is sent what changed while it was away
-    ScheduledExecutorService w = worker();
+    ExecutorService w = worker();
     if (w == null) return;
     try
     {
@@ -174,7 +181,7 @@ public class TreeWatcher
     }
     if (issSubId == null || !listings.containsKey(issSubId)) return;
     Set<String> only = folders == null || folders.isEmpty() ? null : new HashSet<>(folders);
-    ScheduledExecutorService w = worker();
+    ExecutorService w = worker();
     if (w == null) return;
     try
     {
@@ -215,7 +222,14 @@ public class TreeWatcher
       for (Watch w : watches.values()) lastSeen.put(w.issSubId, now);
       lastSeen.entrySet().removeIf(e -> now - e.getValue() > KEEP_MILLIS);
       listings.keySet().retainAll(lastSeen.keySet());
-      ScheduledExecutorService w = worker;
+      // The watch services of storages nobody looks at any more
+      List<Map<String, Object>> unused = new ArrayList<>();
+      synchronized (feedState)
+      {
+        feedState.values().removeIf(state -> now - (Long) state.getOrDefault(ASKED, now) > KEEP_MILLIS && unused.add(state));
+      }
+      for (Map<String, Object> state : unused) end(state);
+      ExecutorService w = worker;
       if (w == null) return;
       for (String user : users)
       {
@@ -316,7 +330,8 @@ public class TreeWatcher
       Set<String> changedPaths;
       try
       {
-        Map<String, Object> state = feedState.computeIfAbsent(provider, k -> new HashMap<>());
+        Map<String, Object> state = feedState.computeIfAbsent(provider, k -> new ConcurrentHashMap<>());
+        state.put(ASKED, System.currentTimeMillis());
         changedPaths = provider.changedFolders(new HashSet<>(folders.values()), state);
       } catch (Exception ex)
       {

@@ -70,13 +70,21 @@ public class LocalFileProvider implements FileProvider
   public void mkdir(String path) throws Exception {resolve(path).mkdirs();}
 
   @Override
-  public InputStream getInputStream(String path) throws Exception {return new FileInputStream(resolve(path));}
+  public InputStream getInputStream(String path) throws Exception {return new FileInputStream(readable(path));}
+
+  // A named pipe would keep whoever opens it waiting for ever
+  private File readable(String path) throws IOException
+  {
+    File file = resolve(path);
+    if (file.exists() && !file.isFile()) throw new IOException(file.isDirectory() ? "this is a folder" : "this is no ordinary file");
+    return file;
+  }
 
   @Override
   public InputStream getInputStream(String path, long offset, long length) throws Exception 
   {
-    RandomAccessFile raf = new RandomAccessFile(resolve(path), "r");
-    raf.seek(offset);
+    RandomAccessFile raf = new RandomAccessFile(readable(path), "r");
+    try { raf.seek(offset); } catch (IOException e) { raf.close(); throw e; }
     return new InputStream() 
     {
       private long remaining = length;
@@ -89,12 +97,46 @@ public class LocalFileProvider implements FileProvider
         return b;
       }
       @Override
+      public int read(byte[] b, int off, int len) throws IOException
+      {
+        if (len == 0) return 0;
+        if (remaining <= 0) return -1;
+        int n = raf.read(b, off, (int) Math.min(len, remaining));
+        if (n > 0) remaining -= n;
+        return n;
+      }
+      @Override
       public void close() throws IOException {raf.close();}
     };
   }
 
   @Override
   public OutputStream getOutputStream(String path) throws Exception {return new FileOutputStream(resolve(path));}
+
+  // A disk that is full breaks off in the middle of a text: then the old one is put back
+  @Override
+  public void write(String path, byte[] content) throws Exception
+  {
+    File file = resolve(path);
+    byte[] before = file.isFile() && file.length() <= TextFile.MAX_BYTES ? Files.readAllBytes(file.toPath()) : null;
+    try (OutputStream os = getOutputStream(path)) { os.write(content); }
+    catch (IOException e)
+    {
+      if (before != null) try (OutputStream os = getOutputStream(path)) { os.write(before); }
+      catch (IOException again) { System.out.println("WARN: the old text could not be put back: " + again.getMessage()); }
+      throw e;
+    }
+  }
+
+  @Override
+  public String realPath(String path) throws Exception
+  {
+    // Of something that is not there yet: where its folder is
+    File file = new File(new File(rootPath), path == null ? "" : path.replace("/", File.separator));
+    String real = file.getCanonicalPath(), root = new File(rootPath).getCanonicalPath();
+    if (real.equals(root)) return "";
+    return real.startsWith(root.endsWith(File.separator) ? root : root + File.separator) ? real.substring(root.endsWith(File.separator) ? root.length() : root.length() + 1).replace(File.separator, "/") : null;
+  }
 
   @Override
   public String getVersion(String path) throws Exception
@@ -286,10 +328,14 @@ public class LocalFileProvider implements FileProvider
       if (dir.isDirectory()) keys.put(folder, dir.toPath().register(service, StandardWatchEventKinds.ENTRY_CREATE, StandardWatchEventKinds.ENTRY_DELETE));
     }
     Set<String> changed = new HashSet<>();
-    for (Map.Entry<String, WatchKey> e : keys.entrySet())
+    for (Iterator<Map.Entry<String, WatchKey>> it = keys.entrySet().iterator(); it.hasNext();)
     {
+      Map.Entry<String, WatchKey> e = it.next();
       if (!e.getValue().pollEvents().isEmpty()) changed.add(e.getKey());
-      e.getValue().reset();
+      if (e.getValue().reset()) continue;
+      // The folder is gone. One that is made again under its name is another one, and is watched from the next call on
+      changed.add(e.getKey());
+      it.remove();
     }
     return changed;
   }

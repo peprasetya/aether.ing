@@ -103,6 +103,12 @@ public class WebPush
       AetherWebSocket.notify(http.getId(), "⚠️ Push subscription rejected: incomplete data from the browser.");
       return;
     }
+    // The address comes from the browser, and this server is to send to it
+    if (!ing.aether.tools.ai.WebFetch.isOutside((String) sub.get("endpoint")))
+    {
+      AetherWebSocket.notify(http.getId(), "⚠️ Push subscription rejected: its address is not a public one.");
+      return;
+    }
     Map<String, Object> clean = new HashMap<>();
     clean.put("endpoint", sub.get("endpoint"));
     clean.put("p256dh", keys.get("p256dh"));
@@ -147,6 +153,7 @@ public class WebPush
   {
     ensureKeys();
     String endpoint = String.valueOf(sub.get("endpoint"));
+    if (!ing.aether.tools.ai.WebFetch.isOutside(endpoint)) throw new Exception("the address is not a public one, or not known");
     byte[] body = encrypt(payload, b64urlDecode(String.valueOf(sub.get("p256dh"))), b64urlDecode(String.valueOf(sub.get("auth"))));
     URI uri = URI.create(endpoint);
     String audience = uri.getScheme() + "://" + uri.getHost() + (uri.getPort() > 0 ? ":" + uri.getPort() : "");

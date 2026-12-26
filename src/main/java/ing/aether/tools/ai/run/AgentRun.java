@@ -105,6 +105,10 @@ public class AgentRun
   public volatile String gitBase;
   // Steps recorded by RunUndo: more than none means this run changed files
   public volatile int undoSteps = 0;
+  // Tools at work right now: a stopped run is over when they are
+  public final java.util.concurrent.atomic.AtomicInteger toolsWorking = new java.util.concurrent.atomic.AtomicInteger();
+  // Whether this run holds the storages of its user (SessionTracker.pinUser)
+  public volatile boolean pinned = false;
   public volatile int todoDone = 0;
   public volatile int todoTotal = 0;
 

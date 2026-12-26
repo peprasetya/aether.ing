@@ -39,7 +39,7 @@ public class Drive
   
   public String list(String query,String pageToken)
   {
-    return token.httpGet(APIDrive+"files?pageSize="+pageSize+"&fields=nextPageToken,files("+fileMeta+")&supportsAllDrives=true&includeItemsFromAllDrives=true"+(pageToken==null?"":"&pageToken="+pageToken)+(query==null?"":"&q="+Token.encode(query)));
+    return token.httpGet(APIDrive+"files?pageSize="+pageSize+"&fields=nextPageToken,files("+fileMeta+")&supportsAllDrives=true&includeItemsFromAllDrives=true"+(pageToken==null?"":"&pageToken="+Token.encode(pageToken))+(query==null?"":"&q="+Token.encode(query)));
   }
 
   // Change feed: a position to start from, then everything that changed after it (TreeWatcher)
@@ -92,7 +92,12 @@ public class Drive
     try {
         Map<String, Object> map = (Map<String, Object>) json.parse(new ing.aether.tools.JSON.ReaderSource(new java.io.StringReader(res)));
         String id = (String) map.get("id");
-        if (id != null && content != null && upload(id, content, mimeType) == null) return null;
+        if (id != null && content != null && upload(id, content, mimeType) == null)
+        {
+          // An empty file of that name would look like the stored one
+          trash(id);
+          return null;
+        }
     } catch (Exception e) { e.printStackTrace(); return null; }
     return res;
   }

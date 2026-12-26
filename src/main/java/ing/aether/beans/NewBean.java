@@ -31,7 +31,7 @@ public class NewBean extends BeanObject
   {
     String subPath = path.getSuffix();
     String folder = subPath == null || subPath.isEmpty() ? path.getLibrary() : path.getLibrary() + "/" + subPath;
-    return new ing.aether.tools.JSON().toJSON(new Object[] { folder });
+    return ing.aether.web.AjaxText.script(new Object[] { folder });
   }
 
   @Override
