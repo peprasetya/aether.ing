@@ -294,7 +294,7 @@ test('a save that hangs holds its file back for a moment only', async (t) =>
   t.write('one.txt', 'one\n');
   const p = await t.open('one.txt');
   // Saves stay on their way until the test lets them go
-  await p.eval('leftWaitLimit=600;window.held=[];window.hold=true;(function(){var open=XMLHttpRequest.prototype.open,send=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(m,u){this.to=u;return open.apply(this,arguments)};XMLHttpRequest.prototype.send=function(b){var x=this;if(hold&&x.to.indexOf("/save/")===0)held.push(function(){send.call(x,b)});else send.call(x,b)}})()');
+  await p.eval('leftWaitLimit=600;window.held=[];window.hold=true;(function(){var open=XMLHttpRequest.prototype.open,send=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.open=function(m,u){this.to=new URL(u,location.href).pathname;return open.apply(this,arguments)};XMLHttpRequest.prototype.send=function(b){var x=this;if(hold&&x.to.indexOf("/save/")===0)held.push(function(){send.call(x,b)});else send.call(x,b)}})()');
   const typed = async (what) => { await p.eval('editor.replaceRange(' + JSON.stringify(what) + ',{line:0,ch:0})'); await p.eval('autoSave()'); };
   await typed('first ');
   await p.eval('openFile("Projects/box/README.md")');

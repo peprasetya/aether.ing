@@ -47,7 +47,8 @@ function makeRequest(url,data,savingState,callback)
   }
   if(!menucb)menucb=document.getElementById('menucb');
   if (menucb)menucb.checked=false;
-  httpRequest.open('POST','/'+url+'?ajaxcall=1', true);
+  // Always this host, by name: "/" and a url that begins with one would name another, and its answer would run here
+  httpRequest.open('POST',window.location.origin+'/'+url+'?ajaxcall=1', true);
   httpRequest.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
   httpRequest.send(data);
 }
@@ -3353,7 +3354,8 @@ function isStorageName(part)
 
 function initAppState() 
 {
-  const path = window.location.pathname.substring(1);
+  // "//name/..." is nothing of Aether's: not read as a command either, a link must not be able to start one
+  const path = window.location.pathname.startsWith('//') ? '' : window.location.pathname.substring(1);
   if (path && path !== 'home' && path !== 'welcome' && path !== 'menu') 
   {
     const parts = path.split('/');

@@ -26,6 +26,8 @@ public class Dispatcher
   public static boolean isCommand(String path)
   {
     if (path.equals("/")) return true;
+    // "//name/..." is no address of Aether: a page opened under it would take the name for a host
+    if (path.startsWith("//")) return false;
     // Aether's own scripts and styles lie at the top ("/scriptlib.js"). Deeper, such a name is a file of the user
     // behind a command ("/read/<storage>/app.js"): it is opened, edited and saved as text, never run
     if (path.indexOf('/', 1) < 0 && (path.endsWith(".css") || path.endsWith(".js") || path.endsWith(".txt") || path.endsWith(".ico"))) return false;

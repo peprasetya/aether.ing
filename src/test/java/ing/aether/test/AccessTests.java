@@ -8,6 +8,7 @@ import java.util.Map;
 
 import ing.aether.Aether;
 import ing.aether.tools.ai.run.RunSession;
+import ing.aether.web.Dispatcher;
 import ing.aether.web.SessionStore;
 import ing.aether.web.WebSession;
 
@@ -123,5 +124,15 @@ public class AccessTests
       check(!Aether.isAllowed("ida@example.org"), "the other way round");
       check(Aether.isAllowed("\u0131da@example.org"), "written the same");
     });
+  }
+
+  // The page asks its server for the address it was opened under: under "//name/..." that would be the host "name",
+  // and the script in the answer of that host would run with the login of whoever followed the link
+  public static void anAddressWithTwoSlashesIsNoPage()
+  {
+    check(!Dispatcher.isCommand("//evil.example/x"), "a host in place of a command");
+    check(!Dispatcher.isCommand("///evil.example/x"), "with one slash more");
+    check(!Dispatcher.isCommand("//deleteitem/Projects/notes.md"), "a command in place of a host");
+    check(Dispatcher.isCommand("/") && Dispatcher.isCommand("/read/Projects/notes.md"), "ordinary addresses are");
   }
 }
