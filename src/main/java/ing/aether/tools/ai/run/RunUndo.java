@@ -236,6 +236,14 @@ public class RunUndo
     }
   }
 
+  // A step that a restart of the server cut off. True when it has changed the files: it then belongs to the run
+  public static boolean settle(WebSession session, AgentRun run, Map<String, Object> step) throws Exception
+  {
+    if (!happened(session, step)) return false;
+    after(session, run, new HashMap<>(step), false);
+    return true;
+  }
+
   private static String version(WebSession session, String path) throws Exception
   {
     PathMap map = new PathMap("x/" + path, session);

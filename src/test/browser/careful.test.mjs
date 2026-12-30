@@ -160,6 +160,15 @@ test('a text of the AI goes into the file it was asked for', async (t) =>
   await sleep(2500);
   same(t.disk('config.json'), before, 'the other file has nothing of it');
   check(t.disk('docs/ideas.md').includes('Once'), 'what came before stays');
+
+  // And only once, when it stays open
+  await p.eval('openFile("Projects/box/docs/ideas.md")');
+  await p.until('openDoc && openDoc.url.endsWith("ideas.md")');
+  t.model.reply = () => ['A new ', { wait: 300 }, 'line.'];
+  await p.eval('sendChatMessage("more",' + JSON.stringify(command) + ',"More")');
+  await p.until('editor.getValue().includes("A new line.") && !window.aiWorking');
+  await sleep(500);
+  same((await p.eval('editor.getValue()')).split('A new line.').length, 2, 'the text is there once');
 });
 
 test('words typed while an edit of the AI is shown are not lost', async (t) =>

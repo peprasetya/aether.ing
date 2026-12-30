@@ -187,7 +187,40 @@ public class AgentWorker
   private static boolean isStopped(String httpSessionId)
   {
     AgentRun run = RunManager.get(httpSessionId);
-    return Thread.currentThread().isInterrupted() || run != null && run.isTerminal();
+    return Thread.currentThread().isInterrupted() || run != null && (run.isTerminal() || RunManager.isShuttingDown());
+  }
+
+  // Counted for the turn and needed again when the run goes on after a restart (RunRecord)
+  public static Map<String, Object> turnState(String id)
+  {
+    Map<String, Object> m = new HashMap<>();
+    m.put("rounds", activeAiRounds.getOrDefault(id, 0));
+    m.put("actions", actionsSinceTodoWrite.getOrDefault(id, 0));
+    m.put("nudges", todoNudges.getOrDefault(id, 0));
+    m.put("rejected", todoRejectedTurn.contains(id));
+    List<String> ledger = turnToolLedger.get(id);
+    if (ledger != null) synchronized (ledger) { m.put("ledger", ledger.toArray()); }
+    return m;
+  }
+
+  public static void restoreTurn(String id, Map<String, Object> m)
+  {
+    activeAiRounds.put(id, (int) asLong(m.get("rounds")));
+    actionsSinceTodoWrite.put(id, (int) asLong(m.get("actions")));
+    todoNudges.put(id, (int) asLong(m.get("nudges")));
+    if (Boolean.TRUE.equals(m.get("rejected"))) todoRejectedTurn.add(id);
+    List<String> ledger = Collections.synchronizedList(new ArrayList<>());
+    if (m.get("ledger") instanceof Object[]) for (Object o : (Object[]) m.get("ledger")) ledger.add(String.valueOf(o));
+    turnToolLedger.put(id, ledger);
+  }
+
+  // The kind of answer an "agentId:commandId" gives: chat, plaintext, variants_json, image, ...
+  public static String responseOf(String agentRef)
+  {
+    Agent agent = findAgent(agentRef);
+    String command = agentRef != null && agentRef.contains(":") ? agentRef.substring(agentRef.indexOf(':') + 1) : "default";
+    if (agent != null && agent.getCommands() != null) for (AgentCommand c : agent.getCommands()) if (command.equals(c.getId())) return c.getResponse();
+    return "chat";
   }
 
   // What was kept for the turns of a run that is over; its pictures alone can be many megabytes
@@ -496,6 +529,8 @@ public class AgentWorker
     String projectMd = contextMap.get("AGENTS.MD");
     if (projectMd != null && !projectMd.isEmpty()) sbSystem.append("\n\nProject Overview (AGENTS.md) — authoritative project rules. Follow them in every response. When the user asks about the project's rules, conventions or writing style, answer from this document and quote it.\n").append(projectMd);
 
+    // Cut off by a restart of the server: the same turn goes on, the message and all finished steps are in the chat
+    final boolean again = run != null && run.again;
     String finalUserPrompt = userMessage;
     session.setAttribute("lastModel", model);
     String responseType = "chat";
@@ -570,7 +605,8 @@ public class AgentWorker
     List<Map<String, Object>> history = (List<Map<String, Object>>) session.getAttribute("chatHistory");
     if (history == null) history = new ArrayList<>();
     
-    if (useHistory)
+    if (run != null) run.begun = true;
+    if (useHistory && !again)
     {
       Map<String, Object> msg = new HashMap<>();
       msg.put("role", "user");
@@ -640,7 +676,7 @@ public class AgentWorker
     // Persist AI config transparently (non-blocking, Google Drive API may be slow)
     final String persistAgentId = realAgentId;
     final String httpSessionId = session.getId();
-    CompletableFuture.runAsync(() -> 
+    if (!again) CompletableFuture.runAsync(() -> 
     {
       try 
       {
@@ -656,23 +692,167 @@ public class AgentWorker
     });
 
     // Fresh user turn: reset the shared round budget and remember the agent for subTask defaults
-    activeAiRounds.put(httpSessionId, 0);
     session.setAttribute("currentAgentId", realAgentId);
 
     // Fresh reality-audit state for this turn
-    turnToolLedger.remove(httpSessionId);
-    actionsSinceTodoWrite.remove(httpSessionId);
-    todoNudges.remove(httpSessionId);
-    todoRejectedTurn.remove(httpSessionId);
+    if (!again)
+    {
+      activeAiRounds.put(httpSessionId, 0);
+      turnToolLedger.remove(httpSessionId);
+      actionsSinceTodoWrite.remove(httpSessionId);
+      todoNudges.remove(httpSessionId);
+      todoRejectedTurn.remove(httpSessionId);
+    }
 
     // The model only sees tools it can actually use here: runCommand needs an SSH working directory
     List<String> effectiveTools = agent.getTools() != null ? new ArrayList<>(agent.getTools()) : null;
     if (effectiveTools != null && effectiveTools.contains("runCommand") && !AITools.isSshWorkingDir(session)) effectiveTools.remove("runCommand");
 
     // Non-chatlog commands get an ephemeral turn list so their tool rounds neither read nor pollute the chat session
-    streamOllama(session, model, thinkingMode, sbSystem.toString(), sbContext.toString(), finalUserPrompt, useHistory ? history : new ArrayList<>(), responseType, responseTarget, effectiveTools, useHistory);
+    List<Map<String, Object>> turn = useHistory ? history : again && run.ownHistory != null ? run.ownHistory : new CopyOnWriteArrayList<>();
+    if (run != null && !useHistory) run.ownHistory = turn;
+    if (again)
+    {
+      run.again = false;
+      goOn(session, run, model, thinkingMode, sbSystem.toString(), sbContext.toString(), finalUserPrompt, turn, responseType, responseTarget, effectiveTools, useHistory);
+      return;
+    }
+    RunManager.keep(httpSessionId);
+    streamOllama(session, model, thinkingMode, sbSystem.toString(), sbContext.toString(), finalUserPrompt, turn, responseType, responseTarget, effectiveTools, useHistory);
     if (agent.isPersonality()) runPsychologist(session, userMessage);
 
+  }
+
+  // These only look, or make something new, or ask the user: when their answer was lost they are simply done again. What
+  // else a tool may have done stays done
+  private static final Set<String> REPEATABLE = Set.of("readFile", "listFiles", "grepSearch", "getProjectStructure", "viewImage", "webSearch", "webFetch", "listVoices", "transcribeAudio", "askUser", "todoWrite", "proposePlan", "finish", "generateImage", "editImage", "generateVideo", "generate3d", "generateSpeech");
+  private static final String LOST_ANSWER = "The server was restarted while this ran, so its answer is lost. It may have been done completely, partly or not at all, and a command may still be running. Find out what the state is now before you do it again.";
+  private static final String LOST_CHANGE = "The server was restarted while this ran. The change was made, but nobody knows whether completely: look at the result before you go on.";
+
+  // The turn of a run that was cut off by a restart of the server: the tools of the last step that have no answer yet come
+  // first, then the model goes on as if nothing had happened
+  @SuppressWarnings("unchecked")
+  private static void goOn(WebSession session, AgentRun run, String model, String thinkingMode, String systemPrompt, String contextBlock, String userPrompt, List<Map<String, Object>> history, String responseType, String responseTarget, List<String> toolNames, boolean useHistory)
+  {
+    String id = session.getId();
+    CompletableFuture.runAsync(() ->
+    {
+      activeAiThreads.put(id, Thread.currentThread());
+      String prompt = userPrompt;
+      try
+      {
+        // Files that a tool was changing: Undo learns of what happened
+        Set<String> changed = new HashSet<>();
+        for (Map.Entry<String, Map<String, Object>> e : run.started.entrySet()) if (!e.getValue().isEmpty() && RunUndo.settle(session, run, e.getValue())) changed.add(e.getKey());
+
+        int last = history.size() - 1;
+        while (last >= 0 && ("changes".equals(history.get(last).get("role")) || "command".equals(history.get(last).get("role")))) last--;
+        int step = last;
+        while (step >= 0 && "tool".equals(history.get(step).get("role"))) step--;
+        Map<String, Object> said = step >= 0 && "assistant".equals(history.get(step).get("role")) ? history.get(step) : null;
+        Object[] calls = said != null && said.get("tool_calls") instanceof Object[] ? (Object[]) said.get("tool_calls") : new Object[0];
+        showPicturesAgain(session, history);
+
+        Set<Object> answered = new HashSet<>();
+        for (int i = step + 1; i <= last; i++) answered.add(history.get(i).get("tool_call_id"));
+        for (Object o : calls)
+        {
+          Map<String, Object> call = (Map<String, Object>) o, function = (Map<String, Object>) call.get("function");
+          String callId = (String) call.get("id"), name = (String) function.get("name");
+          if (answered.contains(callId)) continue;
+          Map<String, Object> begun = run.started.get(callId);
+          // A file tool that has changed nothing was not done
+          if (begun == null || !begun.isEmpty() && !changed.contains(callId)) executeSingleTool(session, id, history, name, function.get("arguments") instanceof Map ? (Map<String, Object>) function.get("arguments") : new HashMap<>(), callId, model, thinkingMode, useHistory, 0, toolNames);
+          else recordLost(session, id, history, name, callId, changed.contains(callId) ? LOST_CHANGE : LOST_ANSWER, useHistory);
+        }
+        run.started.clear();
+
+        if (useHistory && said != null && calls.length == 0 && step == last && !RunManager.hasPendingSteers(id))
+        {
+          // Its last answer was complete, only the end was not told
+          if (!run.isAutonomous() || run.finished || run.continuations >= run.maxContinuations)
+          {
+            AetherWebSocket.sendToSession(id, Map.of("type", "chat_done", "responseType", responseType != null ? responseType : "chat"));
+            return;
+          }
+          run.continuations++;
+          prompt += "\n\nAUTO-CONTINUE (server, not the user): the task is not finished. Continue working on the next unfinished todo item with real tool calls. When everything is done and verified, call finish.";
+        }
+        // Part of the text is in the user's file already
+        String written = "plaintext".equals(responseType) ? RunManager.writtenSoFar(id) : "";
+        if (!written.isEmpty()) prompt += "\n\nYou were interrupted while you wrote. This much of your text is in the document already:\n<<<\n" + written + "\n>>>\nGo on exactly where it ends, in the middle of the sentence or word if need be. Write only what is still missing, and do not repeat anything.";
+      }
+      catch (InterruptedException e) { return; } // stopped
+      catch (Throwable e)
+      {
+        if (isStopped(id)) return;
+        e.printStackTrace();
+        AetherWebSocket.sendToSession(id, Map.of("type", "chat_error", "error", "Error: " + (e.getMessage() == null ? e.toString() : e.getMessage())));
+        return;
+      }
+      finally { activeAiThreads.remove(id, Thread.currentThread()); }
+      if (!isStopped(id)) streamOllama(session, model, thinkingMode, systemPrompt, contextBlock, prompt, history, responseType, responseTarget, toolNames, useHistory);
+    }, RunManager.AI_EXECUTOR);
+  }
+
+  // The model hears that nobody knows how far a tool came
+  private static void recordLost(WebSession session, String id, List<Map<String, Object>> history, String name, String callId, String text, boolean useHistory)
+  {
+    String summary = "⚠️ Cut off by a restart of the server";
+    AetherWebSocket.sendToSession(id, Map.of("type", "tool_result", "tool", name, "result", summary, "error", summary));
+    Map<String, Object> entry = new HashMap<>();
+    entry.put("role", "tool");
+    entry.put("tool", name);
+    entry.put("tool_call_id", callId);
+    entry.put("content", text);
+    entry.put("time", System.currentTimeMillis());
+    entry.put("log_summary", summary);
+    entry.put("error", true);
+    history.add(entry);
+    if (useHistory) saveChatSession(session, history);
+    else RunManager.keep(id);
+  }
+
+  // Pictures the model has looked at in this turn are kept in memory only
+  @SuppressWarnings("unchecked")
+  private static void showPicturesAgain(WebSession session, List<Map<String, Object>> history)
+  {
+    int from = history.size() - 1;
+    while (from > 0 && (!"user".equals(history.get(from).get("role")) || Boolean.TRUE.equals(history.get(from).get("steer")))) from--;
+    for (int i = Math.max(0, from); i < history.size(); i++)
+    {
+      if (!(history.get(i).get("tool_calls") instanceof Object[])) continue;
+      for (Object o : (Object[]) history.get(i).get("tool_calls"))
+      {
+        Map<String, Object> function = (Map<String, Object>) ((Map<String, Object>) o).get("function");
+        Object args = function.get("arguments");
+        if (!"viewImage".equals(function.get("name")) || !(args instanceof Map) || !(((Map<String, Object>) args).get("path") instanceof String)) continue;
+        try { viewImage(session, (String) ((Map<String, Object>) args).get("path")); } catch (Exception e) {}
+      }
+    }
+  }
+
+  // The chat of the project as it is saved, null when it cannot be read
+  @SuppressWarnings("unchecked")
+  public static List<Map<String, Object>> savedHistory(WebSession session, String chatId)
+  {
+    String configPath = session.getAttribute("workingDirectory") + "/aether.ing.json";
+    configLock(configPath).lock();
+    try
+    {
+      Map<String, Object> config = (Map<String, Object>) json.parse(new JSON.ReaderSource(new java.io.StringReader(AITools.readFile(session, configPath))));
+      if (config.get("sessions") instanceof Object[]) for (Object o : (Object[]) config.get("sessions"))
+      {
+        Map<String, Object> chat = (Map<String, Object>) o;
+        if (!chatId.equals(chat.get("id")) || !(chat.get("history") instanceof Object[])) continue;
+        List<Map<String, Object>> history = new ArrayList<>();
+        for (Object h : (Object[]) chat.get("history")) history.add((Map<String, Object>) h);
+        return history;
+      }
+    }
+    catch (Exception e) { System.out.println("WARN: saved chat not readable: " + e.getMessage()); }
+    finally { configLock(configPath).unlock(); }
+    return null;
   }
 
   // Server-side cap for attached terminal output: head + tail up to 16KB total
@@ -1280,6 +1460,28 @@ public class AgentWorker
     }
   }
 
+  // The project and chat of a page that was open when the server was restarted. Only for a login that has none yet, or
+  // the page of one tab would change what another one works on
+  public static void showAgain(WebSession session, String project, String chatId)
+  {
+    Object now = session.getAttribute("workingDirectory");
+    if (now != null && (!now.equals(project) || session.getAttribute("currentChatSessionId") != null)) return;
+    try
+    {
+      if (now == null)
+      {
+        PathMap path = new PathMap("/tree/" + project, session);
+        if (path.getProvider() == null || !path.getProvider().isDirectory(path.getSuffix())) return;
+        session.setAttribute("workingDirectory", project);
+      }
+      if (chatId == null) return;
+      switchSession(session, chatId);
+      // The run of a new chat is known before the project has the chat
+      if (session.getAttribute("currentChatSessionId") == null && RunManager.isOnChat((String) session.getAttribute(ing.aether.Aether.SessionAccountID), project, chatId)) session.setAttribute("currentChatSessionId", chatId);
+    }
+    catch (Exception e) { System.out.println("WARN: project of an open page not found again: " + e.getMessage()); }
+  }
+
   // Delete one stored session; refused only if it's the currently active one and a turn is in flight
   @SuppressWarnings("unchecked")
   public static void deleteSession(WebSession session, String sessionId)
@@ -1423,6 +1625,8 @@ public class AgentWorker
 
   private static void saveChatSession(WebSession session, List<Map<String, Object>> history)
   {
+    // On the server's own disk first: the project's storage may be slow or refuse
+    RunManager.keep(session.getId());
     String workingDir = (String) session.getAttribute("workingDirectory");
     if (workingDir == null) return;
 
@@ -2120,6 +2324,7 @@ public class AgentWorker
             aiMsg.put("time", System.currentTimeMillis());
             history.add(aiMsg);
             if (includeHistory) saveChatSession(session, history);
+            else RunManager.keep(httpSessionId);
             // Tool rounds are part of the same turn: keep their tokens and time in the final statistics
             long[] roundStats = turnStats.get(httpSessionId);
             if (roundStats == null) { roundStats = new long[] { 0, 0, ttftMs, sentNanos }; turnStats.put(httpSessionId, roundStats); }
@@ -2166,14 +2371,7 @@ public class AgentWorker
                 session.setAttribute("chatHistory", history);
                 saveChatSession(session, history);
               }
-              else if ("plaintext".equals(responseType))
-              {
-                Map<String, Object> delta = new HashMap<>();
-                delta.put("type", "plaintext");
-                if (session.getAttribute("insertInto") != null) delta.put("file", session.getAttribute("insertInto"));
-                delta.put("content", fullResponse.toString());
-                AetherWebSocket.sendToSession(httpSessionId, delta);
-              }
+              // A plaintext has been written into the editor piece by piece: sent again here it would be there twice
               else if ("variants_json".equals(responseType))
               {
                 String rawResponse = fullResponse.toString().trim();
@@ -2952,10 +3150,17 @@ public class AgentWorker
         if (undoRun != null) undoRun.toolsWorking.incrementAndGet();
         boolean worked = false;
         Map<String, Object> undoStep = null;
+        final String startKey = depth > 0 ? "sub:" + callId : String.valueOf(callId);
         try
         {
           undoStep = RunUndo.before(session, undoRun, name, args);
           if (isStopped(httpSessionId)) throw new InterruptedException("stopped");
+          // Known before it begins, so that it is not done twice after a restart
+          if (undoRun != null && !REPEATABLE.contains(name))
+          {
+            undoRun.started.put(startKey, undoStep == null ? new HashMap<>() : new HashMap<>(undoStep));
+            RunManager.keep(httpSessionId, true);
+          }
 
           switch(name) {
             case "readFile": result = AITools.readFile(session, pathArg, asInt(args.get("offset")), shown(model)); break;
@@ -3081,7 +3286,9 @@ public class AgentWorker
       toolLog.put("log_summary", summary);
       if (toolError) toolLog.put("error", true);
       history.add(toolLog);
+      if (toolRun != null) toolRun.started.remove(depth > 0 ? "sub:" + callId : String.valueOf(callId));
       if (useHistory) saveChatSession(session, history);
+      else RunManager.keep(httpSessionId);
   }
 
   // todoWrite tool: replace the session's task list, persist it on the chat session, and push it to the UI.

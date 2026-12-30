@@ -116,6 +116,8 @@ public class AetherWebSocket
           session.getUserProperties().put(VISIBLE, !Boolean.FALSE.equals(data.get("visible")));
           sendRaw(session, json.toJSON(Map.of("type", "welcome", "user", ing.aether.beans.BeanObject.userKey(issSubId))));
           Map<String, Object> cursors = data.get("cursors") instanceof Map ? (Map<String, Object>) data.get("cursors") : null;
+          // After a restart of the server this login knows neither project nor chat any more, but the open page does
+          if (issSubId != null && data.get("project") instanceof String) ing.aether.tools.ai.AgentWorker.showAgain(httpSession, (String) data.get("project"), data.get("chat") instanceof String ? (String) data.get("chat") : null);
           ing.aether.tools.ai.run.RunManager.attach(session, cursors);
         } else if ("ping".equals(type))
         {

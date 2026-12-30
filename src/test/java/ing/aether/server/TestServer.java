@@ -38,6 +38,7 @@ import ing.aether.web.WebSession;
  *   dropbox (address)               -> who plays Dropbox, so that one can be connected. "off" for nobody again
  *   tokens (account id)             -> what the user's encrypted file has: what is left of the tokens after a restart
  *   end (session id)                -> true, as when a login expires
+ * Who has signed in is written down in test-users: a server that is started again on the same data knows their storages.
  *   wake                            -> how many schedules there are; all of them are due now
  */
 public class TestServer
@@ -60,10 +61,15 @@ public class TestServer
         return (url.getPath().endsWith("/openid-configuration") ? java.net.URI.create(google) : java.net.URI.create(google).resolve(url.getFile())).toURL().openConnection();
       }
     });
-    Main.run(null, new String[] { "--webapp", args[0], "--port", args[1] });
     Field field = SessionTracker.class.getDeclaredField("jsonMap");
     field.setAccessible(true);
     users = (Map<String, Map<String, Object>>) field.get(null);
+    // Before the first request can come
+    File known = new File("test-users");
+    if (known.exists()) for (String line : java.nio.file.Files.readAllLines(known.toPath())) storage(line.split(" ")[0], line.split(" ")[1], new HashMap<>());
+    Main.run(null, new String[] { "--webapp", args[0], "--port", args[1] });
+    // There is no Google Drive the storages could come back from when nobody is signed in for a moment
+    for (String id : kept.keySet()) SessionTracker.pinUser(id);
     System.out.println("TEST-READY");
     BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
     for (String line; (line = in.readLine()) != null; )
@@ -147,26 +153,33 @@ public class TestServer
     Aether.setProperties(list, people.toArray());
   }
 
-  private static String login(String user, String folder, boolean admin)
+  private static String login(String user, String folder, boolean admin) throws IOException
   {
     String id = "test|" + user, email = user + "@example.org";
     allow(admin ? Aether.PropAdmin : Aether.PropAllowedUsers, email);
+    storage(user, folder, null);
+    java.nio.file.Files.write(new File("test-users").toPath(), List.of(user + " " + folder), java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+    WebSession session = SessionStore.create();
+    session.setAttribute(Aether.SessionEmail, email);
+    session.setAttribute(Aether.SessionAccountID, id);
+    session.setAttribute(Aether.SessionLoginProvider, "M");
+    return session.getId();
+  }
+
+  private static void storage(String user, String folder, Map<String, Object> data)
+  {
+    String id = "test|" + user;
     if (kept.containsKey(id)) users.putIfAbsent(id, kept.get(id));
     if (!users.containsKey(id))
     {
       Map<String, Object> settings = new HashMap<>();
       settings.put("providers", new ArrayList<Object>());
-      Map<String, Object> data = SessionTracker.loadUserJsonData(id);
+      if (data == null) data = SessionTracker.loadUserJsonData(id);
       data.put(UserSettings.KEY_SETTINGS, settings);
       data.put(UserSettings.KEY_SETTINGS_FILE_ID, "no-drive");
       users.put(id, data);
       kept.put(id, data);
     }
-    WebSession session = SessionStore.create();
-    session.setAttribute(Aether.SessionEmail, email);
-    session.setAttribute(Aether.SessionAccountID, id);
-    session.setAttribute(Aether.SessionLoginProvider, "M");
-    SessionTracker.registerProvider(id, "Projects", new LocalFileProvider(email, new File(folder).getAbsolutePath(), "Projects"));
-    return session.getId();
+    SessionTracker.registerProvider(id, "Projects", new LocalFileProvider(user + "@example.org", new File(folder).getAbsolutePath(), "Projects"));
   }
 }

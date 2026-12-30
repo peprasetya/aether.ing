@@ -86,6 +86,25 @@ public class LlmProviders
 
   // Qualified id -> concrete endpoint. Returns null when no provider is configured or the
   // named provider no longer exists - callers must surface that instead of misrouting.
+  // Whether the server of this model is there at all: after the computer was started again it may come up later. A model
+  // that nobody offers is no reason to wait
+  public static boolean answers(String qualifiedModel)
+  {
+    Target target=resolve(qualifiedModel);
+    if (target==null) return true;
+    try
+    {
+      java.net.HttpURLConnection connection=(java.net.HttpURLConnection) java.net.URI.create(target.url+"/v1/models").toURL().openConnection();
+      connection.setConnectTimeout(5000);
+      connection.setReadTimeout(10000);
+      if (!target.apiKey.isEmpty()) connection.setRequestProperty("Authorization", "Bearer "+target.apiKey);
+      try { return connection.getResponseCode()<500; } finally { connection.disconnect(); }
+    }catch (Exception e)
+    {
+      return false;
+    }
+  }
+
   public static Target resolve(String qualifiedModel)
   {
     List<Map<String, Object>> providers=getProviders();

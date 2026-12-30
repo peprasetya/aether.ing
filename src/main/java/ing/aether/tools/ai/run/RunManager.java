@@ -28,6 +28,19 @@ public class RunManager
   private static final JSON json = new JSON();
   // Set for good when this webapp stops: threads ending late must not change what shutdown saved
   private static volatile boolean shuttingDown = false;
+  // The runs' records are as the next start shall find them
+  private static volatile boolean closed = false;
+  // How long a tool at work may take to end when the server stops
+  private static final long SHUTDOWN_GRACE_MS = 5000;
+  // A run goes on so long after the start: the storages and the logins are there then
+  private static final long COMEBACK_AFTER_MS = 2000;
+  private static final long COMEBACK_RETRY_MS = 10000;
+  private static final long COMEBACK_RETRY_MAX_MS = 5L * 60 * 1000;
+  // Storages or the model server away for longer: the user decides
+  private static final long COMEBACK_LIMIT_MS = 12L * 3600 * 1000;
+  // A run that ends the server each time must not do so for ever
+  private static final int COMEBACKS = 3;
+  private static final long COMEBACKS_WITHIN_MS = 15L * 60 * 1000;
 
   private static final Map<String, AgentRun> runs = new ConcurrentHashMap<>();
   private static final Map<String, BlockingQueue<Map<String, Object>>> decisionQueues = new ConcurrentHashMap<>();
@@ -83,12 +96,23 @@ public class RunManager
     if (initialized) return;
     initialized = true;
     loadRegistry();
+    for (AgentRun run : runs.values()) if (run.comingBack) comeBack(run, COMEBACK_AFTER_MS, System.currentTimeMillis());
     housekeeping.scheduleWithFixedDelay(RunManager::housekeep, 10, 10, TimeUnit.MINUTES);
   }
 
   public static void shutdown()
   {
     shuttingDown = true;
+    // A tool at work may end what it does, so that its answer is not lost. No step begins any more (AgentWorker.isStopped)
+    List<AgentRun> ending = new ArrayList<>();
+    for (AgentRun run : runs.values()) if (run.toolsWorking.get() > 0 && !AgentRun.WAITING_INPUT.equals(run.state)) ending.add(run);
+    for (long until = System.currentTimeMillis() + SHUTDOWN_GRACE_MS; !ending.isEmpty() && System.currentTimeMillis() < until;)
+    {
+      ending.removeIf(run -> !AgentWorker.hasLiveThread(run.runId));
+      try { Thread.sleep(20); } catch (InterruptedException e) { break; }
+    }
+    for (AgentRun run : runs.values()) RunRecord.write(run, false);
+    closed = true;
     List<AgentRun> parked = new ArrayList<>();
     for (AgentRun run : runs.values())
     {
@@ -112,6 +136,25 @@ public class RunManager
       catch (Exception e) { System.out.println("WARN: run " + run.runId + " not stopped: " + e.getMessage()); }
     }
     AI_EXECUTOR.shutdownNow();
+  }
+
+  // Nothing new is begun while the server stops
+  public static boolean isShuttingDown()
+  {
+    return shuttingDown;
+  }
+
+  // Called at every step: from here the run could go on after a restart
+  public static void keep(String runId)
+  {
+    keep(runId, false);
+  }
+
+  // forced: also after a power cut
+  public static void keep(String runId, boolean forced)
+  {
+    AgentRun run = get(runId);
+    if (run != null && !closed) RunRecord.write(run, forced);
   }
 
   public static WebSession getRunSession(String runId)
@@ -215,6 +258,14 @@ public class RunManager
     List<String> pictures = new ArrayList<>();
     if (data.get("pictures") instanceof Object[]) for (Object p : (Object[]) data.get("pictures")) if (p instanceof String && ing.aether.tools.ai.ImageWorker.isImagePath((String) p)) pictures.add((String) p);
 
+    // The run of this chat has not gone on yet since a restart: the message is for it
+    for (AgentRun r : runs.values()) if (r.comingBack && r.includeHistory && AgentRun.PARKED.equals(r.state) && issSubId.equals(r.issSubId) && chatId.equals(r.chatSessionId) && Objects.equals(wd, r.workingDir))
+    {
+      steer(r, msg, "queued", clientId);
+      comeBack(r, 0, System.currentTimeMillis());
+      return null;
+    }
+
     AgentRun active = activeRunFor(issSubId, wd, chatId);
     if (active != null && isStalled(active))
     {
@@ -296,6 +347,13 @@ public class RunManager
 
     final String sel = (String) data.get("selected_text");
     final String term = (String) data.get("terminal_output");
+    Map<String, Object> request = new HashMap<>();
+    if (msg != null) request.put("message", msg);
+    if (sel != null) request.put("selected", sel);
+    if (term != null) request.put("terminal", term);
+    if (contextFiles != null) request.put("files", contextFiles.toArray());
+    run.request = request;
+    keep(run.runId);
     final WebSession rs = run.session.asHttpSession();
     final String runId = run.runId;
     AI_EXECUTOR.submit(() ->
@@ -383,7 +441,13 @@ public class RunManager
   public static void steer(AgentRun run, String text, String mode, String clientId)
   {
     if (text == null || text.trim().isEmpty()) return;
-    run.steers.add(new AgentRun.Steer(text, mode, clientId));
+    AgentRun.Steer steer = new AgentRun.Steer(text, mode, clientId);
+    synchronized (run.record)
+    {
+      run.steers.add(steer);
+      if (run.session == null) RunRecord.addSteer(run, steer);
+      else keep(run.runId);
+    }
     emit(run.runId, userMessage(text, clientId, true), true);
     emit(run.runId, Map.of("type", "chat_status", "stage", "steer", "text", "interrupt".equals(mode) ? "Interrupting to apply your message…" : "Your message will be applied after the current step"), false);
     if ("interrupt".equals(mode))
@@ -456,6 +520,7 @@ public class RunManager
   {
     if (run == null || run.isTerminal()) return;
     boolean wasParked = AgentRun.PARKED.equals(run.state);
+    run.comingBack = false;
     run.steers.clear();
     setState(run, AgentRun.CANCELLED, "stopped by user");
     if (!wasParked) AgentWorker.interruptProcessing(run.runId);
@@ -470,7 +535,9 @@ public class RunManager
 
   public static void pause(AgentRun run)
   {
-    if (run != null && run.isActive()) run.pauseRequested = true;
+    if (run == null || !run.isActive()) return;
+    run.pauseRequested = true;
+    keep(run.runId);
   }
 
   // Continue a run interrupted by a server restart on the same chat and log
@@ -479,6 +546,15 @@ public class RunManager
     String issSubId = (String) http.getAttribute(Aether.SessionAccountID);
     AgentRun run = getOwned(runId, issSubId);
     if (run == null || !AgentRun.PARKED.equals(run.state)) return false;
+    if (RunRecord.isThere(run))
+    {
+      run.byHand = true;
+      run.comingBack = true;
+      broadcastRunUpdate(run);
+      comeBack(run, 0, System.currentTimeMillis());
+      return true;
+    }
+    // Interrupted under a version that kept no record
     if (run.workingDir != null && !run.workingDir.equals(http.getAttribute("workingDirectory")))
     {
       AetherWebSocket.notify(http.getId(), "Open the project " + run.workingDir + " first to resume this run.");
@@ -511,9 +587,189 @@ public class RunManager
     return true;
   }
 
+  // ===== going on after a restart =====
+
+  // Why a run cannot go on yet. It is tried again
+  private static class NotYet extends Exception
+  {
+    private static final long serialVersionUID = 1L;
+
+    NotYet(String message)
+    {
+      super(message);
+    }
+  }
+
+  private static void comeBack(AgentRun run, long delay, long since)
+  {
+    final Object attempt = new Object();
+    run.attempt = attempt;
+    try { housekeeping.schedule(() -> AI_EXECUTOR.submit(() -> { if (run.attempt == attempt) goOn(run, delay, since); }), delay, TimeUnit.MILLISECONDS); }
+    catch (RejectedExecutionException e) {} // the server stops again
+  }
+
+  private static void goOn(AgentRun run, long delay, long since)
+  {
+    if (shuttingDown || !run.comingBack || !run.goingOn.compareAndSet(false, true)) return;
+    // Nobody may be signed in: the user's storages come back through a session of its own, as for a schedule
+    RunSession visitor = null;
+    try
+    {
+      Map<String, Object> kept = RunRecord.read(run);
+      if (kept == null) throw new Exception("what it needs for that is not there any more");
+      if (!Aether.isAllowed(run.email)) { cancel(run); return; }
+      visitor = new RunSession("comeback-" + UUID.randomUUID(), null);
+      RunRecord.attributes(visitor, kept);
+      SessionTracker.sessionCheck(visitor);
+      if (run.workingDir != null)
+      {
+        boolean there;
+        try { there = ing.aether.tools.ai.AITools.isThere(visitor, run.workingDir); }
+        catch (Exception e) { throw new NotYet(run.workingDir + " cannot be reached: " + e.getMessage()); }
+        if (!there) throw new Exception("the project folder " + run.workingDir + " is not there");
+      }
+      if (!ing.aether.tools.ai.LlmProviders.answers(run.model)) throw new NotYet("the model server does not answer");
+      begin(run, kept, visitor);
+    }
+    catch (NotYet e)
+    {
+      if (System.currentTimeMillis() - since > COMEBACK_LIMIT_MS) giveUp(run, e.getMessage());
+      else
+      {
+        System.out.println("RunManager: run " + run.runId + " waits to go on: " + e.getMessage());
+        run.goingOn.set(false);
+        comeBack(run, Math.min(COMEBACK_RETRY_MAX_MS, Math.max(COMEBACK_RETRY_MS, 2 * delay)), since);
+      }
+    }
+    catch (Throwable e)
+    {
+      if (!(e instanceof Exception) || e instanceof RuntimeException) e.printStackTrace(System.out);
+      giveUp(run, e.getMessage() == null ? e.toString() : e.getMessage());
+    }
+    finally
+    {
+      if (visitor != null) SessionTracker.sessionDestroyed(visitor);
+      run.goingOn.set(false);
+    }
+  }
+
+  // The button is left: the user can try it again, or let it be
+  private static void giveUp(AgentRun run, String why)
+  {
+    if (shuttingDown) return;
+    run.comingBack = false;
+    System.out.println("WARN: run " + run.runId + " does not go on after the restart: " + why);
+    broadcastRunUpdate(run);
+    Map<String, Object> evt = new HashMap<>();
+    evt.put("type", "notify");
+    evt.put("text", "A task of the AI could not go on after the restart of the server: " + why);
+    deliver(run, evt, true);
+    notifyAway(run);
+  }
+
+  private static void begin(AgentRun run, Map<String, Object> kept, WebSession visitor) throws Exception
+  {
+    List<Map<String, Object>> history = RunRecord.history(kept);
+    // Somebody went on with this chat while the run was parked: it hears of that, and starts from its request again
+    boolean later = false;
+    if (run.includeHistory && run.workingDir != null)
+    {
+      List<Map<String, Object>> saved = AgentWorker.savedHistory(visitor, run.chatSessionId);
+      later = saved != null && lastTime(saved) > lastTime(history);
+      if (later) history = saved;
+    }
+    Map<?, ?> asked = kept.get("asked") instanceof Map ? (Map<?, ?>) kept.get("asked") : null;
+    synchronized (starting.computeIfAbsent(run.issSubId, k -> new Object()))
+    {
+      if (!AgentRun.PARKED.equals(run.state)) return;
+      if (activeRunFor(run.issSubId, run.workingDir, run.chatSessionId) != null) throw new NotYet("the AI works on another message in this chat");
+      try { run.log = RunEventLog.open(run.issSubId, run.runId); } catch (Exception e) { run.log = null; }
+      synchronized (run.record)
+      {
+        // Read again: a message may have come meanwhile
+        kept = RunRecord.read(run);
+        if (kept == null) throw new Exception("what it needs for that is not there any more");
+        RunRecord.restore(run, kept);
+        if (run.byHand) run.comebacks.clear();
+        else run.comebacks.add(System.currentTimeMillis());
+        run.byHand = false;
+        RunSession rs = new RunSession(run.runId, null);
+        RunRecord.attributes(rs, kept);
+        run.historySeq = run.log != null ? run.log.headSeq() : 0;
+        if (run.includeHistory) rs.setAttribute("chatHistory", new AgentRun.RunHistory(run, history));
+        else
+        {
+          run.ownHistory = new CopyOnWriteArrayList<>(history);
+          List<Map<String, Object>> chat = run.workingDir == null ? null : AgentWorker.savedHistory(visitor, run.chatSessionId);
+          rs.setAttribute("chatHistory", new CopyOnWriteArrayList<>(chat == null ? new ArrayList<>() : chat));
+        }
+        // A text that was being written into the editor is there as far as it came, and is continued. Any other answer
+        // that was cut off begins again
+        if (!"plaintext".equals(AgentWorker.responseOf(run.agentId))) run.drawFrom = run.historySeq;
+        run.session = rs;
+      }
+      run.comingBack = false;
+      run.again = run.begun && !later;
+      SessionTracker.pinUser(run.issSubId);
+      run.pinned = true;
+      setState(run, AgentRun.WORKING, null);
+    }
+    System.out.println("RunManager: run " + run.runId + " goes on after the restart");
+    // A question that was open is asked again, with another number: its old card can go
+    if (asked != null) closeCard(run, Map.of("type", asked.get("type"), "requestId", asked.get("requestId")));
+    // Messages that wait: the chat is drawn anew without them, also where they were written
+    if (run.drawFrom > 0) for (AgentRun.Steer s : run.steers)
+    {
+      Map<String, Object> waiting = new HashMap<>(userMessage(s.text, null, true));
+      waiting.put("origin", "");
+      emit(run.runId, waiting, true);
+    }
+    if (run.drawFrom > 0) for (WebSocket s : AetherWebSocket.socketsOfUser(run.issSubId)) if (views(AetherWebSocket.httpSessionOf(s), run)) snapshot(s, run);
+    emit(run.runId, Map.of("type", "chat_status", "stage", "preparing", "text", "The server was restarted. The AI goes on…"), false);
+    String refused = refusedModel(run);
+    if (refused != null)
+    {
+      emit(run.runId, Map.of("type", "chat_error", "error", "The model \"" + refused + "\" is not available to you any more."), true);
+      return;
+    }
+    Map<String, Object> request = run.request;
+    List<String> files = null;
+    if (request.get("files") instanceof Object[])
+    {
+      files = new ArrayList<>();
+      for (Object f : (Object[]) request.get("files")) files.add(String.valueOf(f));
+    }
+    String msg = (String) request.get("message");
+    if (later) msg = "▶️ The server was restarted while you were working on this earlier task. Look at the todo list and the files to find out what is done, then go on with the rest of it:\n\n" + msg;
+    try { AgentWorker.process(run.session.asHttpSession(), run.agentId, run.model, run.thinkingMode, files, msg, (String) request.get("selected"), (String) request.get("terminal")); }
+    catch (Throwable e)
+    {
+      e.printStackTrace();
+      emit(run.runId, Map.of("type", "chat_error", "error", "Error: " + e.getMessage()), true);
+    }
+  }
+
+  // Of the last entry that belongs to the conversation
+  private static long lastTime(List<Map<String, Object>> history)
+  {
+    long last = 0;
+    for (Map<String, Object> m : history) if (!"changes".equals(m.get("role")) && !"command".equals(m.get("role"))) last = Math.max(last, asLong(m.get("time")));
+    return last;
+  }
+
+  // What a run has written into the editor so far, also before a restart
+  public static String writtenSoFar(String runId)
+  {
+    AgentRun run = get(runId);
+    StringBuilder text = new StringBuilder();
+    if (run != null && run.log != null) for (Map<String, Object> e : run.log.read(0)) if ("plaintext".equals(e.get("type"))) text.append(e.get("content"));
+    return text.toString();
+  }
+
   public static void dismiss(AgentRun run, WebSession http)
   {
     if (run == null) return;
+    run.comingBack = false;
     if (run.isActive()) cancel(run);
     else if (AgentRun.PARKED.equals(run.state))
     {
@@ -651,8 +907,10 @@ public class RunManager
       if (run.pinned) housekeeping.schedule(() -> SessionTracker.unpinUser(run.issSubId), 2, TimeUnit.MINUTES);
       run.pinned = false;
       AgentWorker.forget(run.runId);
+      RunRecord.delete(run);
       persistIndex(run.issSubId);
     }
+    else keep(run.runId);
     if (!state.equals(previous)) persistRegistry();
     if (!state.equals(previous) && (AgentRun.WAITING_INPUT.equals(state) || run.isTerminal())) notifyAway(run);
   }
@@ -665,6 +923,7 @@ public class RunManager
     if (AgentRun.WAITING_INPUT.equals(run.state)) title = "Aether needs your input";
     else if (AgentRun.COMPLETED.equals(run.state)) title = "Aether task finished";
     else if (AgentRun.FAILED.equals(run.state)) title = "Aether task failed";
+    else if (AgentRun.PARKED.equals(run.state)) title = "Aether task interrupted";
     else return;
     ing.aether.tools.push.WebPush.notifyUser(run.issSubId, run.email, title, run.objective, "/run/" + run.runId, run.runId);
   }
@@ -727,7 +986,7 @@ public class RunManager
     {
       if (!issSubId.equals(run.issSubId) || !views(hs, run)) continue;
       Object cursor = cursors != null ? cursors.get(run.runId) : null;
-      if (cursor instanceof Number) replay(socket, run, ((Number) cursor).longValue());
+      if (cursor instanceof Number && ((Number) cursor).longValue() >= run.drawFrom) replay(socket, run, ((Number) cursor).longValue());
       else if (run.isActive()) snapshot(socket, run);
       if (run.isActive() || AgentRun.PARKED.equals(run.state)) viewed = run;
     }
@@ -735,6 +994,13 @@ public class RunManager
     view.put("type", "view_state");
     view.put("run", viewed != null ? viewed.summary() : null);
     AetherWebSocket.sendRaw(socket, json.toJSON(view));
+  }
+
+  // Whether a run that is not over belongs to this chat
+  public static boolean isOnChat(String issSubId, String project, String chatId)
+  {
+    for (AgentRun r : runs.values()) if (!r.isTerminal() && r.issSubId.equals(issSubId) && chatId.equals(r.chatSessionId) && project.equals(r.workingDir)) return true;
+    return false;
   }
 
   // Whether a run works on the chat this socket shows. The socket then has the chat from the run's state, with what is
@@ -759,7 +1025,7 @@ public class RunManager
     RunSession rs = run.session;
     if (rs == null) return;
     socket.getUserProperties().put(HAS_RUN, run.runId);
-    long from = run.includeHistory ? run.historySeq : 0;
+    long from = run.includeHistory ? run.historySeq : run.drawFrom;
     Map<String, Object> h = new HashMap<>();
     h.put("type", "chat_history_update");
     // A command that keeps out of the chat does not have it: then it is the one this browser shows
@@ -774,6 +1040,7 @@ public class RunManager
     a.put("type", "run_attach");
     a.put("runId", run.runId);
     a.put("fromSeq", from);
+    if (run.drawFrom > 0) a.put("again", true);
     AetherWebSocket.sendRaw(socket, json.toJSON(a));
     replay(socket, run, from);
   }
@@ -867,11 +1134,32 @@ public class RunManager
         run.state = AgentRun.PARKED;
         run.stopReason = "interrupted";
         run.updated = asLong(m.get("updated"));
+        run.includeHistory = !Boolean.FALSE.equals(m.get("includeHistory"));
+        run.comingBack = mayComeBack(run);
         runs.put(runId, run);
         System.out.println("RunManager: recovered interrupted run " + runId + " (" + run.objective + ")");
       }
     }
     catch (Exception e) { System.out.println("WARN: run registry unreadable: " + e.getMessage()); }
+  }
+
+  private static boolean mayComeBack(AgentRun run)
+  {
+    if (!RunRecord.isThere(run)) return false;
+    try
+    {
+      Object[] before = RunRecord.array(RunRecord.read(run).get("comebacks"));
+      boolean often = before.length >= COMEBACKS && System.currentTimeMillis() - asLong(before[before.length - COMEBACKS]) < COMEBACKS_WITHIN_MS;
+      if (often) System.out.println("WARN: run " + run.runId + " was cut off by a restart " + COMEBACKS + " times in a short while and waits for its user");
+      return !often;
+    }
+    catch (Exception e)
+    {
+      // The user can still have it go on from its chat, like a run that never had one
+      System.out.println("WARN: record of run " + run.runId + " unreadable: " + e.getMessage());
+      RunRecord.delete(run);
+      return false;
+    }
   }
 
   @SuppressWarnings("unchecked")
@@ -933,6 +1221,13 @@ public class RunManager
     }
     File[] kept = VibedCrypto.dataDir().listFiles((d, n) -> n.endsWith(RunUndo.SUFFIX));
     if (kept != null) for (File f : kept) if (now - f.lastModified() > LOG_RETENTION_MS) f.delete();
+    File[] records = VibedCrypto.dataDir().listFiles((d, n) -> n.endsWith(RunRecord.SUFFIX));
+    if (records != null) for (File f : records)
+    {
+      String name = f.getName();
+      AgentRun of = runs.get(name.substring(name.indexOf('.') + 1, name.length() - RunRecord.SUFFIX.length()));
+      if (of == null && now - f.lastModified() > LOG_RETENTION_MS) f.delete();
+    }
     File[] logs = VibedCrypto.dataDir().listFiles((d, n) -> n.endsWith(".vibedlog"));
     if (logs != null) for (File f : logs)
     {

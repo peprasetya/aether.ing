@@ -109,6 +109,28 @@ public class AgentRun
   public final java.util.concurrent.atomic.AtomicInteger toolsWorking = new java.util.concurrent.atomic.AtomicInteger();
   // Whether this run holds the storages of its user (SessionTracker.pinUser)
   public volatile boolean pinned = false;
+  // For going on after a restart of the server (RunRecord). request: what the user asked for {message, selected, terminal, files}
+  final Object record = new Object();
+  public volatile Map<String, Object> request;
+  // The user's message is in the chat: from then on the run goes on, before that it starts again
+  public volatile boolean begun = false;
+  // The steps of a command that keeps out of the chat
+  public volatile List<Map<String, Object>> ownHistory;
+  // Tools at work that must not simply be done twice: call id -> the step for RunUndo, empty without one
+  public final Map<String, Map<String, Object>> started = new ConcurrentHashMap<>();
+  // When it went on by itself, the latest last
+  public final List<Long> comebacks = new CopyOnWriteArrayList<>();
+  // Parked, and will go on by itself as soon as it can
+  public volatile boolean comingBack = false;
+  // Its user wants it to: the earlier times do not count any more
+  volatile boolean byHand = false;
+  // The latest attempt that was arranged: earlier ones are void
+  volatile Object attempt;
+  final java.util.concurrent.atomic.AtomicBoolean goingOn = new java.util.concurrent.atomic.AtomicBoolean();
+  // It goes on right now where a restart has cut it off
+  public volatile boolean again = false;
+  // Events up to here belong to an answer that was cut off: a page is drawn from the chat and what follows
+  public volatile long drawFrom = 0;
   public volatile int todoDone = 0;
   public volatile int todoTotal = 0;
 
@@ -154,7 +176,9 @@ public class AgentRun
     m.put("todoDone", todoDone);
     m.put("todoTotal", todoTotal);
     m.put("headSeq", log != null ? log.headSeq() : 0);
-    m.put("needsInput", WAITING_INPUT.equals(state) || PARKED.equals(state));
+    m.put("needsInput", WAITING_INPUT.equals(state) || PARKED.equals(state) && !comingBack);
+    if (comingBack) m.put("comingBack", true);
+    if (PARKED.equals(state) && RunRecord.isThere(this)) m.put("kept", true);
     if (pendingRequest != null) m.put("pendingType", pendingRequest.get("type"));
     return m;
   }
@@ -168,6 +192,7 @@ public class AgentRun
     m.put("thinkingMode", thinkingMode);
     m.put("planGate", planGate);
     if (reviewerModel != null) m.put("reviewerModel", reviewerModel);
+    m.put("includeHistory", includeHistory);
     return m;
   }
 }

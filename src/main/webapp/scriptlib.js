@@ -3670,7 +3670,7 @@ const aiClientId = (function() {
 function sendHello()
 {
   if (!ws || ws.readyState !== 1) return;
-  ws.send(JSON.stringify({ type: 'hello', clientId: aiClientId, visible: !document.hidden, cursors: runCursors }));
+  ws.send(JSON.stringify({ type: 'hello', clientId: aiClientId, visible: !document.hidden, cursors: runCursors, project: window.workingDir || undefined, chat: window.currentChatSessionId || undefined }));
   sendTreeWatch(true);
 }
 
@@ -3828,6 +3828,7 @@ function renderRunsPanel()
 function runStateLabel(run)
 {
   if (run.state === 'WAITING_INPUT') return 'needs you';
+  if (run.state === 'PARKED' && run.comingBack) return 'goes on soon';
   if (run.state === 'PARKED') return run.stopReason === 'interrupted' ? 'interrupted' : 'parked';
   if (run.state === 'REVIEWING') return 'reviewing';
   if (run.state === 'WORKING') return 'working';
@@ -3863,7 +3864,7 @@ function openRun(run)
 
 function resumeRun(run)
 {
-  if (run.workingDir && run.workingDir !== window.workingDir)
+  if (!run.kept && run.workingDir && run.workingDir !== window.workingDir)
   {
     showAlert('Open the project ' + run.workingDir + ' first, then resume the run from there.', 'Resume run');
     return;
@@ -3898,6 +3899,8 @@ let endedRuns = {};
 
 function setViewedRun(run)
 {
+  // A chat that has begun with this run: the page has not heard its number before
+  if (run && run.chatSessionId) window.currentChatSessionId = run.chatSessionId;
   if (run && endedRuns[run.runId] && !isActiveRunState(run.state) && run.state !== 'PARKED')
   {
     if (!viewedRun || viewedRun.runId !== run.runId) return;
@@ -4806,6 +4809,12 @@ function onAIWsMessage(event)
   if (data.type === 'run_attach')
   {
     runCursors[data.runId] = data.fromSeq;
+    // Cut off by a restart of the server: its answer begins again
+    if (data.again)
+    {
+      aiResponseBuffer = '';
+      variantsRendered = false;
+    }
     if (data.fromSeq) expectToolCalls(data.runId);
     return;
   }
@@ -5033,13 +5042,16 @@ function reuseInChat(text)
   input.setSelectionRange(text.length, text.length);
 }
 
-// The message box is as high as its text, up to a third of the window
+// The message box is as high as its text, up to a third of what can be seen above a keyboard. The hint in an empty box
+// does not count: beside the buttons of a running task it would take six lines on a phone
 function growChatInput()
 {
   const input = document.getElementById('chat-input');
   if (!input) return;
-  input.style.height = 'auto';
-  input.style.height = Math.max(42, Math.min(input.scrollHeight + 2, window.innerHeight / 3)) + 'px';
+  input.style.height = input.value ? 'auto' : '';
+  if (!input.value) return;
+  const vv = window.visualViewport, seen = vv ? Math.min(vv.height, window.innerHeight) : window.innerHeight;
+  input.style.height = Math.max(42, Math.min(input.scrollHeight + 2, seen / 3)) + 'px';
 }
 
 document.addEventListener('input', function(e) { if (e.target && e.target.id === 'chat-input') growChatInput(); });
@@ -6061,7 +6073,7 @@ function setAiWorking(working)
     // Calls that never got an answer (the run was stopped)
     document.querySelectorAll('#chat-history .tool-call.running').forEach(function(card) { card.classList.remove('running'); });
   }
-  growChatInput(); // the hint in the empty box differs in length
+  growChatInput(); // the buttons that come or go leave it another width
 }
 
 let permissionAsked = null; // the question the permission window shows
@@ -6086,16 +6098,27 @@ function showPermissionModal(data)
   if (modal && details && msg)
   {
     permissionAsked = data;
-    msg.textContent = (data.message || ('The AI agent wants to use tool: ' + data.tool)) + (data.sub ? ' (sub-agent)' : '');
+    var args = data.args || {}, text = data.message || ('The AI agent wants to use tool: ' + data.tool), shown = JSON.stringify(data.args, null, 2);
+    if (data.tool === 'runCommand' && typeof args.command === 'string')
+    {
+      // Once, below, and with its own line breaks. What else the call says stays beside it
+      text = text.split(args.command).join('').trim();
+      var rest = Object.assign({}, args);
+      delete rest.command;
+      delete rest.explain;
+      shown = args.command + (Object.keys(rest).length ? '\n\n' + JSON.stringify(rest, null, 2) : '');
+    }
+    msg.textContent = text + (data.sub ? ' (sub-agent)' : '');
     var alwaysBtn = document.getElementById('permission-always-btn');
     if (alwaysBtn) alwaysBtn.classList.toggle('hidden', !data.canAlways);
     var explainLine = data.args && data.args.explain ? 'Why: ' + data.args.explain + '\n\n' : '';
-    details.textContent = explainLine + JSON.stringify(data.args, null, 2);
+    details.textContent = explainLine + shown;
     // A reason that was typed for the question before is not meant for this one
     var reasonInput = document.getElementById('permission-reason');
     if (reasonInput) reasonInput.value = '';
     holdButtons(modal);
     modal.classList.remove('hidden');
+    details.parentNode.scrollTop = 0;
   }
 }
 

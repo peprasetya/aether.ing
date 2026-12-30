@@ -211,13 +211,73 @@ test('Enter sends, Shift+Enter does not, and the box grows', async (t) =>
   same(await q.eval('document.getElementById("chat-input").value'), 'a phone\n', 'a new line on a touch keyboard');
 });
 
+test('on a phone the message box stays small while the AI works, and is wide for a text', async (t) =>
+{
+  const p = await t.open('README.md', { size: [430, 780, true] });
+  await p.until(ready);
+  await p.eval('document.querySelector(".chat-input-area").closest(".pane").scrollIntoView({behavior:"instant"})');
+  await sleep(600);
+  const size = 'Math.round(document.getElementById("chat-input").getBoundingClientRect().height)', area = 'Math.round(document.querySelector(".chat-input-area").getBoundingClientRect().height)';
+  const wide = 'document.getElementById("chat-input").offsetWidth/document.querySelector(".chat-input-area").offsetWidth';
+  const rest = await p.eval(size), shot = async (name) => { if (process.env.SHOTS) await p.shot(process.env.SHOTS + '/box-' + name + '.png'); };
+  await p.eval('document.getElementById("dictate-btn").classList.remove("hidden");setAiWorking(true)');
+  await shot('working');
+  same(await p.eval(size), rest, 'the hint makes the empty box higher');
+  same(await p.eval(area), rest);
+  await p.eval('document.getElementById("chat-input").focus()');
+  await p.type('Look at the second file too');
+  await shot('typed');
+  check(await p.eval(wide) > 0.95, 'the text has the whole width');
+  same(await p.eval(size), rest, 'one line');
+  check(await p.eval('["send-btn","steer-interrupt-btn","stop-btn"].every(function(id){var r=document.getElementById(id).getBoundingClientRect();return r.right<=innerWidth&&r.bottom<=innerHeight&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2).id===id})'), 'the buttons can be reached');
+  await p.type(' and tell me what is in it. '.repeat(40));
+  check(await p.eval(size) <= 780 / 3 + 1, 'at most a third');
+  await p.eval('document.getElementById("chat-input").value="";growChatInput()');
+  same(await p.eval(area), rest);
+  await p.eval('setAiWorking(false)');
+  await p.type('x');
+  same(await p.eval(area), rest, 'one row when the AI does not work');
+});
+
+test('a long command can be read to its end and answered on a small screen', async (t) =>
+{
+  const p = await t.open('README.md', { size: [430, 780, true] });
+  await p.until(ready);
+  const command = "python3 - << 'EOF'\n" + Array.from({ length: 60 }, (_, i) => 'print("line ' + i + '", ' + 'abc|'.repeat(i % 25) + ')').join('\n') + '\nEOF\necho the-end';
+  const box = 'document.querySelector("#permission-modal .modal-body")';
+  const reach = (what) => '(function(){var e=' + what + ',r=e.getBoundingClientRect();return r.top>=0&&r.left>=0&&r.bottom<=innerHeight&&r.right<=innerWidth&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===e})()';
+  await p.eval('window.sent=[];wsSend=function(m){sent.push(JSON.parse(m))}');
+  // The last one is what a keyboard leaves
+  for (const [name, size] of [['phone', [430, 780, true]], ['landscape', [780, 360, true]], ['keyboard', [430, 380, true]], ['computer', [1440, 900]]])
+  {
+    await p.size(...size);
+    await sleep(300);
+    await p.eval('showPermissionModal(' + JSON.stringify({ tool: 'runCommand', requestId: name, canAlways: true, message: '💻 Running command: ' + command, args: { command, timeout_seconds: 30, explain: 'to see' } }) + ')');
+    if (process.env.SHOTS) await p.shot(process.env.SHOTS + '/ask-' + name + '.png');
+    const buttons = 'Array.from(document.querySelectorAll("#permission-modal button"))';
+    await p.until(buttons + '.every(function(b){return !b.disabled})');
+    for (let i = 0; i < 3; i++) check(await p.eval(reach(buttons + '[' + i + ']')), name + ': button ' + i);
+    check(await p.eval(reach('document.getElementById("permission-reason")')), name + ': the reason');
+    check(await p.eval(box + '.scrollHeight>' + box + '.clientHeight+100&&' + box + '.clientHeight>60&&' + box + '.scrollWidth<=' + box + '.clientWidth'), name + ': the text scrolls, and only down');
+    const text = await p.eval(box + '.innerText');
+    check(text.includes(command) && text.split('the-end').length === 2 && text.includes('Why: to see') && text.includes('"timeout_seconds": 30'), name + ': once, with its line breaks, and all of the call');
+    await p.eval(box + '.scrollTop=1e6');
+    check(await p.eval('(function(){var b=' + box + '.getBoundingClientRect(),d=document.getElementById("permission-details").getBoundingClientRect();return d.bottom<=b.bottom+1})()'), name + ': its end');
+    await p.click('#permission-modal .save-btn:last-child');
+    same(await p.eval('JSON.stringify(sent.pop())'), await p.eval('JSON.stringify(Object.assign({type:"permission_response",granted:true},{requestId:' + JSON.stringify(name) + '}))') , name);
+  }
+  await p.eval('showPermissionModal({tool:"deleteFile",requestId:"x",message:"Deleting a.txt",args:{path:"a.txt"}})');
+  check((await p.eval(box + '.innerText')).includes('"path": "a.txt"'), 'other tools as before');
+});
+
 test('tool cards show their state, and their text is never markup', async (t) =>
 {
   const evil = '<img src=/n.png onerror="window.__ran=1">';
   t.model.reply = (a, tools) => tools === 0 ? [{ tool: 'readFile', args: { path: 'README.md' } }, { tool: 'readFile', args: { path: 'nothing' + evil + '.md' } }] : 'Read.';
   const p = await t.open('README.md');
   await ask(p, 'read', 'vibe-coders');
-  await p.until(idle + ' && document.querySelectorAll(".tool-call").length === 2');
+  // The chat moves once more when the buttons of the run go: a click at that moment would miss
+  await p.until(idle + ' && !viewedRun && document.querySelectorAll(".tool-call").length === 2');
   same(await p.eval('Array.from(document.querySelectorAll(".tool-call")).map(c=>c.className).join("|")'), 'msg tool-call done|msg tool-call failed');
   await p.eval('appendMessage("ai","hi",null,null,' + JSON.stringify(evil) + ')');
   await p.click('.tool-call.failed .tool-line');

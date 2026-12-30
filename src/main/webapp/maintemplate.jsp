@@ -419,8 +419,8 @@
     <div class="modal-body">
       <p id="permission-msg">The AI agent wants to perform an action.</p>
       <div id="permission-details" class="permission-details"></div>
-      <input type="text" id="permission-reason" class="review-reason-input" placeholder="Reason if denying (optional, guides the AI)...">
     </div>
+    <input type="text" id="permission-reason" class="review-reason-input" placeholder="Reason if denying (optional, guides the AI)...">
     <div class="buttonContainer">
       <button class="cancel-btn" onclick="respondPermission(false)">Deny</button>
       <button class="save-btn hidden" id="permission-always-btn" onclick="respondPermission(true, true)" title="Allow, and let this run use the same tool without asking again">Always (this run)</button>

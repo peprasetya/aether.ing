@@ -26,6 +26,7 @@ async function startModel()
     const body = Buffer.concat(chunks);
     if (req.url.startsWith('/v1/models'))
     {
+      if (model.away) res.statusCode = 503;
       res.setHeader('Content-Type', 'application/json');
       return res.end(JSON.stringify({ object: 'list', data: model.models }));
     }
@@ -78,12 +79,9 @@ async function startAether(work, modelPort)
   mkdirSync(data);
   if (modelPort) writeFileSync(join(data, 'aether.json'), JSON.stringify({ Authentication: [{ Provider: 'G', ClientId: 'test', Secret: 'test', Scope: 'openid' }], Administrators: ['admin@example.org'], LlmProviders: [{ Name: 'Fake', Url: 'http://127.0.0.1:' + modelPort, ApiKey: '' }], InternalModel: ['Fake::scripted'], ModelFilters: ['.*'] }));
   const cp = [join(ROOT, 'build/test-classes'), join(ROOT, 'build/classes'), join(ROOT, 'build/war/WEB-INF/lib/jsch-2.28.4.jar')].join(':');
-  const java = spawn('java', ['-cp', cp, 'ing.aether.server.TestServer', join(ROOT, 'build/war'), String(port)], { cwd: data, env: { ...process.env, AETHER_KEY: 'test-key-not-real' }, stdio: ['pipe', 'pipe', 'pipe'] });
   const server = { port, base: 'http://127.0.0.1:' + port, data, log: '' };
   const waiting = [];
-  let ready;
-  const started = new Promise((ok, bad) => { ready = ok; java.on('exit', () => bad(new Error('the server ended:\n' + server.log.slice(-2000)))); });
-  let line = '';
+  let java, ready, line = '';
   const take = (chunk) =>
   {
     server.log += chunk;
@@ -95,9 +93,16 @@ async function startAether(work, modelPort)
       if (one.startsWith('TEST-ANSWER ')) waiting.shift()(one.slice(12).trim());
     }
   };
-  java.stdout.on('data', (c) => take(c.toString()));
-  java.stderr.on('data', (c) => take(c.toString()));
-  await started;
+  const begin = async () =>
+  {
+    line = '';
+    java = spawn('java', ['-cp', cp, 'ing.aether.server.TestServer', join(ROOT, 'build/war'), String(port)], { cwd: data, env: { ...process.env, AETHER_KEY: 'test-key-not-real' }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const started = new Promise((ok, bad) => { ready = ok; java.on('exit', () => bad(new Error('the server ended:\n' + server.log.slice(-2000)))); });
+    java.stdout.on('data', (c) => take(c.toString()));
+    java.stderr.on('data', (c) => take(c.toString()));
+    await started;
+  };
+  await begin();
   const ask = (command) => new Promise((ok) => { waiting.push(ok); java.stdin.write(command + '\n'); });
   server.login = (user, folder, admin) => ask('login ' + user + ' ' + folder + (admin ? ' admin' : ''));
   server.end = (session) => ask('end ' + session);
@@ -108,6 +113,15 @@ async function startAether(work, modelPort)
   server.dropbox = (address) => ask('dropbox ' + address);
   server.tokens = async (account) => JSON.parse(await ask('tokens ' + account));
   server.stop = () => java.kill();
+  // Started again on the same data and address. crash: without a chance to put anything in order. between: while it is off
+  server.restart = async ({ crash, between } = {}) =>
+  {
+    const ended = new Promise((ok) => java.on('exit', ok));
+    java.kill(crash ? 'SIGKILL' : 'SIGTERM');
+    await ended;
+    if (between) await between();
+    await begin();
+  };
   return server;
 }
 
@@ -268,6 +282,7 @@ export async function runAll(filter)
       model.answer = null;
       model.context = null;
       model.other = null;
+      model.away = false;
       model.requests.length = 0;
       const began = Date.now();
       try

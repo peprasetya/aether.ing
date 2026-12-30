@@ -1041,6 +1041,23 @@ body.logged-out .splitter { display: none; }
   white-space: pre-wrap;
 }
 
+.chat-input::placeholder {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* While the AI works there are five buttons: on a phone a text gets a row of its own above them */
+@media (max-width: 768px) {
+  .chat-input-area:has(#stop-btn:not(.hidden)):has(.chat-input:not(:placeholder-shown)) {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .chat-input-area:has(#stop-btn:not(.hidden)) .chat-input:not(:placeholder-shown) {
+    flex-basis: 100%;
+  }
+}
+
 .chat-input {
   flex: 1;
   padding: 0.6rem;
@@ -1889,6 +1906,35 @@ dialog::backdrop {
   max-height: 200px;
   overflow-y: auto;
   color: var(--text-primary);
+}
+
+/* A question can be longer than the screen: its text scrolls, and the buttons stay in sight, also above a keyboard */
+#permission-modal {
+  height: var(--app-height, 100dvh);
+}
+
+#permission-modal .modal-content {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 94vw);
+  max-height: 94%;
+  box-sizing: border-box;
+}
+
+#permission-modal .modal-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+
+#permission-modal .permission-details {
+  max-height: none;
+}
+
+#permission-modal .review-reason-input {
+  flex: none;
+  margin-top: 10px;
 }
 
 /* Responsive crunch rules for active monitor in mobile portrait mode */
